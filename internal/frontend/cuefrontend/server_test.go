@@ -93,3 +93,75 @@ func TestTypedServerResources(t *testing.T) {
 		})
 	}
 }
+
+func TestParseServiceEnabledLabel(t *testing.T) {
+	mod := pkggraph.NewModule(&schema.Workspace{ModuleName: "example.com"}, &schema.Workspace_LoadedFrom{AbsPath: t.TempDir()}, "")
+	loc := mod.MakeLocation("ch3")
+
+	for _, tt := range []struct {
+		name    string
+		kind    string
+		spec    cueServiceSpec
+		want    string
+		wantErr string
+	}{
+		{
+			name: "valid headless enabled label",
+			kind: "service",
+			spec: cueServiceSpec{
+				Name:          "ingest",
+				ContainerPort: 9000,
+				Metadata:      cueServiceSpecMetadata{Protocol: "tcp"},
+				Headless:      true,
+				EnabledLabel:  "operations.namespace.so/ch3-ingest-enabled",
+			},
+			want: "operations.namespace.so/ch3-ingest-enabled",
+		},
+		{
+			name: "requires headless",
+			kind: "service",
+			spec: cueServiceSpec{
+				Name:          "ingest",
+				ContainerPort: 9000,
+				Metadata:      cueServiceSpecMetadata{Protocol: "tcp"},
+				EnabledLabel:  "operations.namespace.so/ch3-ingest-enabled",
+			},
+			wantErr: "enabledLabel requires headless: true",
+		},
+		{
+			name: "rejects ingress",
+			kind: "ingress",
+			spec: cueServiceSpec{
+				Name:          "ingest",
+				ContainerPort: 9000,
+				Metadata:      cueServiceSpecMetadata{Protocol: "tcp"},
+				Headless:      true,
+				EnabledLabel:  "operations.namespace.so/ch3-ingest-enabled",
+			},
+			wantErr: "enabledLabel is only supported on private headless services",
+		},
+		{
+			name: "rejects invalid label key",
+			kind: "service",
+			spec: cueServiceSpec{
+				Name:          "ingest",
+				ContainerPort: 9000,
+				Metadata:      cueServiceSpecMetadata{Protocol: "tcp"},
+				Headless:      true,
+				EnabledLabel:  "bad label!",
+			},
+			wantErr: "invalid enabledLabel",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			parsed, err := parseService(loc, tt.kind, "ch3-ingest", tt.spec)
+			if tt.wantErr != "" {
+				assert.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			if assert.NoError(t, err) {
+				assert.Equal(t, tt.want, parsed.EnabledLabel)
+			}
+		})
+	}
+}

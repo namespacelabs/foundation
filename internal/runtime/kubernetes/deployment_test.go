@@ -312,6 +312,258 @@ func TestDeployEndpointAppliesLoadBalancerClass(t *testing.T) {
 	}
 }
 
+func TestDeploymentHeadlessEnabledLabel(t *testing.T) {
+	const enabledKey = "operations.namespace.so/ch3-ingest-enabled"
+
+	// Put the enabled-label headless service BEFORE the governing headless service
+	// to verify StatefulSet.spec.serviceName still picks the governing one.
+	endpoints := []*schema.Endpoint{
+		{
+			Type:          schema.Endpoint_PRIVATE,
+			ServiceName:   "a-ingest",
+			AllocatedName: "a-ingest-serverid",
+			Headless:      true,
+			EnabledLabel:  enabledKey,
+			Ports: []*schema.Endpoint_PortMap{
+				{ExportedPort: 9000, Port: &schema.Endpoint_Port{Name: "a-ingest", ContainerPort: 9000}},
+				{ExportedPort: 8123, Port: &schema.Endpoint_Port{Name: "a-ingest-tcp-8123", ContainerPort: 8123}},
+			},
+		},
+		{
+			Type:          schema.Endpoint_PRIVATE,
+			ServiceName:   "z-ch3",
+			AllocatedName: "z-ch3-serverid",
+			Headless:      true,
+			Ports: []*schema.Endpoint_PortMap{
+				{ExportedPort: 9000, Port: &schema.Endpoint_Port{Name: "z-ch3", ContainerPort: 9000}},
+				{ExportedPort: 9009, Port: &schema.Endpoint_Port{Name: "z-ch3-tcp-9009", ContainerPort: 9009}},
+			},
+		},
+		{
+			Type:          schema.Endpoint_PRIVATE,
+			ServiceName:   "api",
+			AllocatedName: "api-serverid",
+			Ports: []*schema.Endpoint_PortMap{
+				{ExportedPort: 8080, Port: &schema.Endpoint_Port{Name: "api", ContainerPort: 8080}},
+			},
+		},
+	}
+
+	for _, class := range []schema.DeployableClass{
+		schema.DeployableClass_STATELESS,
+		schema.DeployableClass_STATEFUL,
+	} {
+		t.Run(string(class), func(t *testing.T) {
+			target := BoundNamespace{namespace: "test-ns", env: &schema.Environment{Name: "prod", Purpose: schema.Environment_PRODUCTION}}
+			deployable := runtime.DeployableSpec{
+				Id:         "serverid",
+				Name:       "ch3",
+				Class:      class,
+				PackageRef: schema.MakePackageSingleRef("example.com/ch3"),
+				MainContainer: runtime.ContainerRunOpts{
+					Image: oci.ImageID{Repository: "example.com/ch3"},
+				},
+				Endpoints: endpoints,
+			}
+
+			state := &serverRunState{}
+			if !assert.NoError(t, prepareDeployment(context.Background(), target, deployable, deployOpts{}, state)) {
+				return
+			}
+			for _, ep := range deployable.Endpoints {
+				if !assert.NoError(t, deployEndpoint(context.Background(), target, deployable, ep, state)) {
+					return
+				}
+			}
+
+			var workloadLabels map[string]string
+			var selectorLabels map[string]string
+			var podTemplateLabels map[string]string
+			var statefulServiceName *string
+			services := map[string]*applycorev1.ServiceApplyConfiguration{}
+
+			for _, op := range state.operations {
+				switch op := op.(type) {
+				case kubedef.EnsureDeployment:
+					switch res := op.Resource.(type) {
+					case *appsv1.DeploymentApplyConfiguration:
+						workloadLabels = res.Labels
+						selectorLabels = res.Spec.Selector.MatchLabels
+						podTemplateLabels = res.Spec.Template.Labels
+					case *appsv1.StatefulSetApplyConfiguration:
+						workloadLabels = res.Labels
+						selectorLabels = res.Spec.Selector.MatchLabels
+						podTemplateLabels = res.Spec.Template.Labels
+						statefulServiceName = res.Spec.ServiceName
+					default:
+						t.Fatalf("unexpected workload resource %T (must not apply Pod directly)", res)
+					}
+				case kubedef.Apply:
+					svc, ok := op.Resource.(*applycorev1.ServiceApplyConfiguration)
+					if !assert.True(t, ok, "unexpected apply resource %T", op.Resource) {
+						return
+					}
+					services[*svc.Name] = svc
+				}
+			}
+
+			// Pod template gets the enabled label defaulted to "true",
+			// while workload labels and workload selector remain unchanged.
+			assert.Equal(t, "true", podTemplateLabels[enabledKey])
+			assert.Equal(t, "serverid", podTemplateLabels[kubedef.K8sServerId])
+			assert.NotContains(t, workloadLabels, enabledKey)
+			assert.Equal(t, map[string]string{kubedef.K8sServerId: "serverid"}, selectorLabels)
+
+			if class == schema.DeployableClass_STATEFUL {
+				if assert.NotNil(t, statefulServiceName) {
+					assert.Equal(t, "z-ch3-serverid", *statefulServiceName)
+				}
+			}
+
+			// Enabled-label headless Service: clusterIP=None, publishNotReadyAddresses=false, selector includes enabledKey=true.
+			ingestSvc := services["a-ingest-serverid"]
+			if !assert.NotNil(t, ingestSvc) {
+				return
+			}
+			assert.Equal(t, "None", *ingestSvc.Spec.ClusterIP)
+			if assert.NotNil(t, ingestSvc.Spec.PublishNotReadyAddresses) {
+				assert.False(t, *ingestSvc.Spec.PublishNotReadyAddresses)
+			}
+			assert.Equal(t, map[string]string{
+				kubedef.K8sServerId: "serverid",
+				enabledKey:          "true",
+			}, ingestSvc.Spec.Selector)
+			assert.NotContains(t, ingestSvc.Labels, enabledKey)
+			assert.Len(t, ingestSvc.Spec.Ports, 2)
+
+			// Existing plain headless Service: unchanged selector, publishNotReadyAddresses untouched.
+			ch3Svc := services["z-ch3-serverid"]
+			if !assert.NotNil(t, ch3Svc) {
+				return
+			}
+			assert.Equal(t, "None", *ch3Svc.Spec.ClusterIP)
+			assert.Nil(t, ch3Svc.Spec.PublishNotReadyAddresses)
+			assert.Equal(t, map[string]string{kubedef.K8sServerId: "serverid"}, ch3Svc.Spec.Selector)
+
+			// Regular ClusterIP Service: unchanged.
+			apiSvc := services["api-serverid"]
+			if !assert.NotNil(t, apiSvc) {
+				return
+			}
+			assert.Nil(t, apiSvc.Spec.ClusterIP)
+			assert.Nil(t, apiSvc.Spec.PublishNotReadyAddresses)
+			assert.Equal(t, map[string]string{kubedef.K8sServerId: "serverid"}, apiSvc.Spec.Selector)
+		})
+	}
+
+	t.Run("statefulset with only enabled-label headless service leaves serviceName unset", func(t *testing.T) {
+		state := &serverRunState{}
+		deployable := runtime.DeployableSpec{
+			Id:            "serverid",
+			Name:          "ch3",
+			Class:         schema.DeployableClass_STATEFUL,
+			PackageRef:    schema.MakePackageSingleRef("example.com/ch3"),
+			MainContainer: runtime.ContainerRunOpts{Image: oci.ImageID{Repository: "example.com/ch3"}},
+			Endpoints:     endpoints[:1],
+		}
+		if !assert.NoError(t, prepareDeployment(context.Background(), BoundNamespace{namespace: "test-ns"}, deployable, deployOpts{}, state)) {
+			return
+		}
+		op := state.operations[len(state.operations)-1].(kubedef.EnsureDeployment)
+		ss := op.Resource.(*appsv1.StatefulSetApplyConfiguration)
+		assert.Nil(t, ss.Spec.ServiceName)
+		assert.Equal(t, "true", ss.Spec.Template.Labels[enabledKey])
+	})
+
+	t.Run("multiple enabled-label services isolate selectors", func(t *testing.T) {
+		const queryKey = "operations.namespace.so/ch3-query-enabled"
+		multiEndpoints := []*schema.Endpoint{
+			endpoints[0],
+			{
+				Type:          schema.Endpoint_PRIVATE,
+				ServiceName:   "b-query",
+				AllocatedName: "b-query-serverid",
+				Headless:      true,
+				EnabledLabel:  queryKey,
+				Ports:         []*schema.Endpoint_PortMap{{ExportedPort: 8123, Port: &schema.Endpoint_Port{Name: "b-query", ContainerPort: 8123}}},
+			},
+		}
+		deployable := runtime.DeployableSpec{
+			Id:            "serverid",
+			Name:          "ch3",
+			Class:         schema.DeployableClass_STATELESS,
+			PackageRef:    schema.MakePackageSingleRef("example.com/ch3"),
+			MainContainer: runtime.ContainerRunOpts{Image: oci.ImageID{Repository: "example.com/ch3"}},
+			Endpoints:     multiEndpoints,
+		}
+		state := &serverRunState{}
+		if !assert.NoError(t, prepareDeployment(context.Background(), BoundNamespace{namespace: "test-ns"}, deployable, deployOpts{}, state)) {
+			return
+		}
+		for _, ep := range multiEndpoints {
+			if !assert.NoError(t, deployEndpoint(context.Background(), BoundNamespace{namespace: "test-ns"}, deployable, ep, state)) {
+				return
+			}
+		}
+		dep := state.operations[0].(kubedef.EnsureDeployment).Resource.(*appsv1.DeploymentApplyConfiguration)
+		assert.Equal(t, "true", dep.Spec.Template.Labels[enabledKey])
+		assert.Equal(t, "true", dep.Spec.Template.Labels[queryKey])
+
+		ingestSvc := state.operations[1].(kubedef.Apply).Resource.(*applycorev1.ServiceApplyConfiguration)
+		assert.Equal(t, map[string]string{kubedef.K8sServerId: "serverid", enabledKey: "true"}, ingestSvc.Spec.Selector)
+
+		querySvc := state.operations[2].(kubedef.Apply).Resource.(*applycorev1.ServiceApplyConfiguration)
+		assert.Equal(t, map[string]string{kubedef.K8sServerId: "serverid", queryKey: "true"}, querySvc.Spec.Selector)
+	})
+
+	t.Run("validation errors", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			ep      *schema.Endpoint
+			wantErr string
+		}{
+			{
+				name:    "non-headless",
+				ep:      &schema.Endpoint{ServiceName: "s", AllocatedName: "s-id", EnabledLabel: enabledKey},
+				wantErr: "enabled_label requires headless",
+			},
+			{
+				name:    "load balancer",
+				ep:      &schema.Endpoint{ServiceName: "s", AllocatedName: "s-id", Type: schema.Endpoint_LOAD_BALANCER, Headless: true, EnabledLabel: enabledKey},
+				wantErr: "only supported on private headless services",
+			},
+			{
+				name:    "invalid label key",
+				ep:      &schema.Endpoint{ServiceName: "s", AllocatedName: "s-id", Headless: true, EnabledLabel: "invalid label!"},
+				wantErr: "invalid enabled_label",
+			},
+			{
+				name:    "reserved server id label",
+				ep:      &schema.Endpoint{ServiceName: "s", AllocatedName: "s-id", Headless: true, EnabledLabel: kubedef.K8sServerId},
+				wantErr: "conflicts with a Foundation-managed label",
+			},
+			{
+				name:    "reserved managed-by label",
+				ep:      &schema.Endpoint{ServiceName: "s", AllocatedName: "s-id", Headless: true, EnabledLabel: kubedef.AppKubernetesIoManagedBy},
+				wantErr: "conflicts with a Foundation-managed label",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				deployable := runtime.DeployableSpec{
+					Id:            "serverid",
+					Name:          "ch3",
+					Class:         schema.DeployableClass_STATEFUL,
+					PackageRef:    schema.MakePackageSingleRef("example.com/ch3"),
+					MainContainer: runtime.ContainerRunOpts{Image: oci.ImageID{Repository: "example.com/ch3"}},
+					Endpoints:     []*schema.Endpoint{tc.ep},
+				}
+				assert.ErrorContains(t, prepareDeployment(context.Background(), BoundNamespace{namespace: "test-ns"}, deployable, deployOpts{}, &serverRunState{}), tc.wantErr)
+				assert.ErrorContains(t, deployEndpoint(context.Background(), BoundNamespace{namespace: "test-ns"}, deployable, tc.ep, &serverRunState{}), tc.wantErr)
+			})
+		}
+	})
+}
+
 func TestDeploymentPersistentVolumes(t *testing.T) {
 	for _, path := range []struct {
 		name     string

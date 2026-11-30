@@ -78,3 +78,127 @@ func TestExtensionFSGroupChangePolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestServerServiceEnabledLabel(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		services string
+		features []string
+		want     map[string]string
+		wantErr  string
+	}{
+		{
+			name: "plain and enabled-label headless services",
+			services: `
+				"ch3": {
+					ports: [{port: 9000}, {port: 8123}, {port: 9009}]
+					headless: true
+				}
+				"ch3-ingest": {
+					ports: [{port: 9000}, {port: 8123}]
+					headless: true
+					enabledLabel: "operations.namespace.so/ch3-ingest-enabled"
+				}
+			`,
+			want: map[string]string{
+				"ch3":        "",
+				"ch3-ingest": "operations.namespace.so/ch3-ingest-enabled",
+			},
+		},
+		{
+			name: "requires headless",
+			services: `
+				"ch3-ingest": {
+					port: 9000
+					enabledLabel: "operations.namespace.so/ch3-ingest-enabled"
+				}
+			`,
+			wantErr: "enabledLabel requires headless: true",
+		},
+		{
+			name: "rejects internet facing ingress",
+			services: `
+				"ch3-ingest": {
+					port: 9000
+					headless: true
+					ingress: true
+					enabledLabel: "operations.namespace.so/ch3-ingest-enabled"
+				}
+			`,
+			wantErr: "enabledLabel is only supported on private headless services",
+		},
+		{
+			name:     "rejects load balancer ingress",
+			features: []string{"experimental/service/loadbalancer"},
+			services: `
+				"ch3-ingest": {
+					port: 9000
+					headless: true
+					ingress: "LoadBalancer"
+					enabledLabel: "operations.namespace.so/ch3-ingest-enabled"
+				}
+			`,
+			wantErr: "enabledLabel is only supported on private headless services",
+		},
+		{
+			name: "rejects invalid kubernetes label key",
+			services: `
+				"ch3-ingest": {
+					port: 9000
+					headless: true
+					enabledLabel: "not a valid label!"
+				}
+			`,
+			wantErr: "invalid enabledLabel",
+		},
+		{
+			name: "rejects foundation managed label",
+			services: `
+				"ch3-ingest": {
+					port: 9000
+					headless: true
+					enabledLabel: "k8s.namespacelabs.dev/server-id"
+				}
+			`,
+			wantErr: "conflicts with a Foundation-managed label",
+		},
+		{
+			name: "rejects managed-by label",
+			services: `
+				"ch3-ingest": {
+					port: 9000
+					headless: true
+					enabledLabel: "app.kubernetes.io/managed-by"
+				}
+			`,
+			wantErr: "conflicts with a Foundation-managed label",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			workspace := &schema.Workspace{ModuleName: "example.com", EnabledFeatures: tt.features}
+			mod := pkggraph.NewModule(workspace, &schema.Workspace_LoadedFrom{AbsPath: t.TempDir()}, "")
+			partial := &fncue.Partial{
+				CueV: fncue.CueV{Val: cuecontext.New().CompileString(`server: {
+					name: "ch3"
+					class: "stateful"
+					image: "clickhouse/clickhouse-server:latest"
+					services: {` + tt.services + `}
+				}`)},
+				Package: fncue.CuePackage{PackageContents: &fncue.PackageContents{}},
+			}
+			pkg, err := NewFrontend(nil, nil).ParsePackage(context.Background(), partial, mod.MakeLocation("ch3"))
+			if tt.wantErr != "" {
+				assert.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			if !assert.NoError(t, err) {
+				return
+			}
+			got := map[string]string{}
+			for _, svc := range pkg.Server.Self.Service {
+				got[svc.Name] = svc.EnabledLabel
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
