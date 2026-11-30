@@ -25,6 +25,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/validation"
 	appsv1 "k8s.io/client-go/applyconfigurations/apps/v1"
 	applycorev1 "k8s.io/client-go/applyconfigurations/core/v1"
 	applymetav1 "k8s.io/client-go/applyconfigurations/meta/v1"
@@ -59,6 +60,8 @@ const (
 	revisionHistoryLimit int32 = 10
 
 	defaultOneShotDeadline = time.Hour
+
+	enabledLabelValue = "true"
 )
 
 type definitions []definition
@@ -246,9 +249,27 @@ func prepareDeployment(ctx context.Context, target BoundNamespace, deployable ru
 	annotations := kubedef.MakeAnnotations(target.env)
 	deploymentId := kubedef.MakeDeploymentId(deployable)
 
+	var enabledLabels map[string]string
+	for _, ep := range deployable.Endpoints {
+		if err := validateEnabledLabelEndpoint(ep, labels); err != nil {
+			return fnerrors.AttachLocation(deployable.ErrorLocation, err)
+		}
+		if ep.EnabledLabel != "" {
+			if enabledLabels == nil {
+				enabledLabels = map[string]string{}
+			}
+			enabledLabels[ep.EnabledLabel] = enabledLabelValue
+		}
+	}
+
 	tmpl := applycorev1.PodTemplateSpec().
 		WithAnnotations(annotations).
 		WithLabels(labels)
+	if len(enabledLabels) > 0 {
+		// Apply enabled labels only to the pod template so new pods default to enabled
+		// without changing workload selectors or overwriting labels operators set on live pods.
+		tmpl = tmpl.WithLabels(enabledLabels)
+	}
 
 	var initVolumeMounts []*applycorev1.VolumeMountApplyConfiguration
 	// Key: PackageRef.CanonicalString().
@@ -1063,7 +1084,7 @@ func prepareDeployment(ctx context.Context, target BoundNamespace, deployable ru
 			}
 
 			for _, ep := range deployable.Endpoints {
-				if ep.Headless {
+				if ep.Headless && ep.EnabledLabel == "" {
 					statefulSet.Spec = statefulSet.Spec.WithServiceName(ep.AllocatedName)
 					break
 				}
@@ -1229,8 +1250,39 @@ func sidecarName(o runtime.SidecarRunOpts, prefix string) string {
 	return fmt.Sprintf("%s-%s", prefix, o.Name)
 }
 
+func validateEnabledLabelEndpoint(ep *schema.Endpoint, reserved map[string]string) error {
+	if ep.EnabledLabel == "" {
+		return nil
+	}
+	if !ep.Headless {
+		return fnerrors.BadInputError("service %q: enabled_label requires headless", ep.ServiceName)
+	}
+	if ep.Type != schema.Endpoint_PRIVATE && ep.Type != schema.Endpoint_INGRESS_UNSPECIFIED {
+		return fnerrors.BadInputError("service %q: enabled_label is only supported on private headless services", ep.ServiceName)
+	}
+	if errs := validation.IsQualifiedName(ep.EnabledLabel); len(errs) > 0 {
+		return fnerrors.BadInputError("service %q: invalid enabled_label %q: %s", ep.ServiceName, ep.EnabledLabel, strings.Join(errs, "; "))
+	}
+	if _, ok := reserved[ep.EnabledLabel]; ok ||
+		ep.EnabledLabel == kubedef.K8sServerId ||
+		ep.EnabledLabel == kubedef.AppKubernetesIoManagedBy ||
+		strings.HasPrefix(ep.EnabledLabel, "k8s.namespacelabs.dev/") {
+		return fnerrors.BadInputError("service %q: enabled_label %q conflicts with a Foundation-managed label", ep.ServiceName, ep.EnabledLabel)
+	}
+	return nil
+}
+
 func deployEndpoint(ctx context.Context, r BoundNamespace, deployable runtime.DeployableSpec, endpoint *schema.Endpoint, s *serverRunState) error {
-	serviceSpec := applycorev1.ServiceSpec().WithSelector(kubedef.SelectById(deployable))
+	if err := validateEnabledLabelEndpoint(endpoint, kubedef.MakeLabels(r.env, deployable)); err != nil {
+		return fnerrors.AttachLocation(deployable.ErrorLocation, err)
+	}
+
+	selector := kubedef.SelectById(deployable)
+	if endpoint.EnabledLabel != "" {
+		selector[endpoint.EnabledLabel] = enabledLabelValue
+	}
+
+	serviceSpec := applycorev1.ServiceSpec().WithSelector(selector)
 
 	var applied []*applycorev1.ServicePortApplyConfiguration
 	for _, port := range endpoint.Ports {
@@ -1266,6 +1318,9 @@ func deployEndpoint(ctx context.Context, r BoundNamespace, deployable runtime.De
 
 	if endpoint.Headless {
 		serviceSpec = serviceSpec.WithClusterIP("None")
+		if endpoint.EnabledLabel != "" {
+			serviceSpec = serviceSpec.WithPublishNotReadyAddresses(false)
+		}
 	}
 
 	switch endpoint.ExternalTrafficPolicy {

@@ -14,6 +14,7 @@ import (
 	"golang.org/x/exp/slices"
 	"google.golang.org/protobuf/types/known/anypb"
 	"namespacelabs.dev/foundation/internal/fnerrors"
+	"namespacelabs.dev/foundation/internal/frontend/cuefrontend"
 	"namespacelabs.dev/foundation/internal/parsing"
 	"namespacelabs.dev/foundation/internal/runtime"
 	"namespacelabs.dev/foundation/schema"
@@ -23,7 +24,7 @@ import (
 // Needs to be consistent with JSON names of cueService fields.
 var serviceFields = []string{
 	"kind", "port", "ports", "exportedPort", "hostPort", "ingress", "annotations", "probe", "probes", "protocol",
-	"headless", "externalTrafficPolicy", "loadBalancerClass",
+	"headless", "externalTrafficPolicy", "loadBalancerClass", "enabledLabel",
 }
 
 type cueService struct {
@@ -37,6 +38,7 @@ type cueService struct {
 	Headless              bool             `json:"headless"` // Kubernertes headless service, e.g. clusterIP=None.
 	ExternalTrafficPolicy string           `json:"externalTrafficPolicy"`
 	LoadBalancerClass     string           `json:"loadBalancerClass"`
+	EnabledLabel          string           `json:"enabledLabel"`
 
 	Annotations map[string]string `json:"annotations,omitempty"`
 
@@ -199,6 +201,19 @@ func parseService(ctx context.Context, pl pkggraph.PackageLoader, loc pkggraph.L
 
 	if svc.LoadBalancerClass != "" {
 		parsed.LoadBalancerClass = svc.LoadBalancerClass
+	}
+
+	if svc.EnabledLabel != "" {
+		if !svc.Headless {
+			return nil, nil, fnerrors.NewWithLocation(loc, "service %q: enabledLabel requires headless: true", name)
+		}
+		if endpointType != schema.Endpoint_PRIVATE {
+			return nil, nil, fnerrors.NewWithLocation(loc, "service %q: enabledLabel is only supported on private headless services", name)
+		}
+		if err := cuefrontend.ValidateEnabledLabel(svc.EnabledLabel); err != nil {
+			return nil, nil, fnerrors.NewWithLocation(loc, "service %q: %w", name, err)
+		}
+		parsed.EnabledLabel = svc.EnabledLabel
 	}
 
 	for k, p := range svc.Ports {

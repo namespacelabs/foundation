@@ -14,6 +14,7 @@ import (
 	"golang.org/x/exp/slices"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/anypb"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"namespacelabs.dev/foundation/internal/fnerrors"
 	"namespacelabs.dev/foundation/internal/frontend/cuefrontend/args"
 	"namespacelabs.dev/foundation/internal/frontend/fncue"
@@ -72,6 +73,7 @@ type cueServiceSpec struct {
 	Headless                       bool                     `json:"headless"`                       // Kubernertes headless service, e.g. clusterIP=None.
 	ExternalTrafficPolicy          string                   `json:"externalTrafficPolicy"`
 	LoadBalancerClass              string                   `json:"loadBalancerClass"`
+	EnabledLabel                   string                   `json:"enabledLabel"`
 }
 
 type cueServiceSpecMetadata struct {
@@ -320,6 +322,19 @@ func parseService(loc pkggraph.Location, kind, name string, svc cueServiceSpec) 
 		parsed.LoadBalancerClass = svc.LoadBalancerClass
 	}
 
+	if svc.EnabledLabel != "" {
+		if !svc.Headless {
+			return nil, fnerrors.NewWithLocation(loc, "%s[%s]: enabledLabel requires headless: true", kind, name)
+		}
+		if kind == "ingress" {
+			return nil, fnerrors.NewWithLocation(loc, "%s[%s]: enabledLabel is only supported on private headless services", kind, name)
+		}
+		if err := ValidateEnabledLabel(svc.EnabledLabel); err != nil {
+			return nil, fnerrors.NewWithLocation(loc, "%s[%s]: %w", kind, name, err)
+		}
+		parsed.EnabledLabel = svc.EnabledLabel
+	}
+
 	for _, add := range svc.ExperimentalAdditionalMetadata {
 		details, err := parseDetails(add.ExperimentalDetails)
 		if err != nil {
@@ -329,6 +344,16 @@ func parseService(loc pkggraph.Location, kind, name string, svc cueServiceSpec) 
 	}
 
 	return parsed, nil
+}
+
+func ValidateEnabledLabel(label string) error {
+	if errs := validation.IsQualifiedName(label); len(errs) > 0 {
+		return fnerrors.BadInputError("invalid enabledLabel %q: %s", label, strings.Join(errs, "; "))
+	}
+	if strings.HasPrefix(label, "k8s.namespacelabs.dev/") || label == "app.kubernetes.io/managed-by" {
+		return fnerrors.BadInputError("enabledLabel %q conflicts with a Foundation-managed label", label)
+	}
+	return nil
 }
 
 func runByDefault(bits cueServer) bool {

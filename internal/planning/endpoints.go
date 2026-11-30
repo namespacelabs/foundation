@@ -244,6 +244,15 @@ func computeServiceEndpoint(planner runtime.Planner, server *schema.Server, list
 func ServiceSpecToEndpoint(planner runtime.Planner, srv *schema.Server, spec *schema.Server_ServiceSpec, t schema.Endpoint_Type) (*schema.Endpoint, error) {
 	short, fqdn := planner.MakeServiceName(fmt.Sprintf("%s-%s", spec.GetName(), srv.Id))
 
+	if spec.GetEnabledLabel() != "" {
+		if !spec.GetHeadless() {
+			return nil, fnerrors.BadInputError("service %q: enabled_label requires headless", spec.GetName())
+		}
+		if t != schema.Endpoint_PRIVATE && t != schema.Endpoint_INGRESS_UNSPECIFIED {
+			return nil, fnerrors.BadInputError("service %q: enabled_label is only supported on private headless services", spec.GetName())
+		}
+	}
+
 	endpoint := &schema.Endpoint{
 		ServiceName:           spec.GetName(),
 		ServerOwner:           srv.GetPackageName(),
@@ -257,6 +266,7 @@ func ServiceSpecToEndpoint(planner runtime.Planner, srv *schema.Server, spec *sc
 		Headless:              spec.GetHeadless(),
 		ExternalTrafficPolicy: spec.GetExternalTrafficPolicy(),
 		LoadBalancerClass:     spec.GetLoadBalancerClass(),
+		EnabledLabel:          spec.GetEnabledLabel(),
 	}
 
 	ingressSpec := &schema.Endpoint_IngressSpec{}

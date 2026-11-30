@@ -120,6 +120,34 @@ func TestComputeEndpointsCarriesExternalTrafficPolicy(t *testing.T) {
 	}
 }
 
+func TestServiceSpecToEndpointEnabledLabel(t *testing.T) {
+	srv := &schema.Server{Id: "ch3id", PackageName: "example.com/ch3"}
+
+	ep, err := ServiceSpecToEndpoint(endpointTestPlanner{}, srv, &schema.Server_ServiceSpec{
+		Name:         "ch3-ingest",
+		Headless:     true,
+		EnabledLabel: "operations.namespace.so/ch3-ingest-enabled",
+		Ports:        []*schema.Endpoint_PortMap{{Port: &schema.Endpoint_Port{Name: "ch3-ingest", ContainerPort: 9000}}},
+	}, schema.Endpoint_PRIVATE)
+	assert.NilError(t, err)
+	assert.Equal(t, ep.Headless, true)
+	assert.Equal(t, ep.EnabledLabel, "operations.namespace.so/ch3-ingest-enabled")
+
+	_, err = ServiceSpecToEndpoint(endpointTestPlanner{}, srv, &schema.Server_ServiceSpec{
+		Name:         "ch3-ingest",
+		Headless:     false,
+		EnabledLabel: "operations.namespace.so/ch3-ingest-enabled",
+	}, schema.Endpoint_PRIVATE)
+	assert.ErrorContains(t, err, "enabled_label requires headless")
+
+	_, err = ServiceSpecToEndpoint(endpointTestPlanner{}, srv, &schema.Server_ServiceSpec{
+		Name:         "ch3-ingest",
+		Headless:     true,
+		EnabledLabel: "operations.namespace.so/ch3-ingest-enabled",
+	}, schema.Endpoint_LOAD_BALANCER)
+	assert.ErrorContains(t, err, "enabled_label is only supported on private headless services")
+}
+
 func endpointTestServer() Server {
 	return Server{
 		entry: &schema.Stack_Entry{
