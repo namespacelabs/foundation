@@ -23,7 +23,7 @@
     "node": ">=14"
   },
   "dependencies": {
-    "tar": "^7.4.3"
+    "tar": "^8.0.2"
   },
   "devDependencies": {
     "jest": "^30.4.2"
