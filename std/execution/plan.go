@@ -336,11 +336,22 @@ func topoSortNodes(ctx context.Context, nodes []*executionNode) ([]*executionNod
 
 		graph.AddNode(ks)
 
+		// Multiple resource inputs can share a category, but go-toposort cannot accept duplicate edges.
+		seen := map[string]struct{}{}
 		for _, cat := range n.computedOrder.GetSchedCategory() {
+			if _, has := seen[cat]; has {
+				continue
+			}
+			seen[cat] = struct{}{}
 			graph.AddEdge(ks, "cat:"+cat)
 		}
 
+		clear(seen)
 		for _, cat := range n.computedOrder.GetSchedAfterCategory() {
+			if _, has := seen[cat]; has {
+				continue
+			}
+			seen[cat] = struct{}{}
 			graph.AddEdge("cat:"+cat, ks)
 		}
 	}
