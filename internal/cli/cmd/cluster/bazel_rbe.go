@@ -96,6 +96,9 @@ func newSetupExecutionCmdWithRemoteFlag(includeRemoteFlag bool) *cobra.Command {
 			// A client certificate minted from a revocable token cannot be revoked with it.
 			return fnerrors.BadInputError("--experimental_direct may not be used with --static or --token")
 		}
+		if directCAS && storageMode == bazelStorageReadOnly {
+			return fnerrors.BadInputError("--experimental_direct may not be used with --storage=read-only")
+		}
 
 		var tok api.TokenSource
 		if tokenFile != "" {
@@ -114,15 +117,11 @@ func newSetupExecutionCmdWithRemoteFlag(includeRemoteFlag bool) *cobra.Command {
 		}
 
 		authMode := bazelv1beta.BazelExecutionAuthMode_BAZEL_EXECUTION_AUTH_MODE_MTLS
-		switch {
-		case static:
-			authMode = bazelv1beta.BazelExecutionAuthMode_BAZEL_EXECUTION_AUTH_MODE_STATIC
-		case remote && directCAS:
-			// The scheduler stays on its public endpoint with the credential
-			// helper; the cache endpoint is requested separately below.
-			authMode = bazelv1beta.BazelExecutionAuthMode_BAZEL_EXECUTION_AUTH_MODE_STATIC
-		case !remote && !directCAS:
-			// Cache-only setup uses public endpoints with the credential helper.
+		// Cache-only setup uses public endpoints with either the credential helper
+		// or --static. With a direct cache, the scheduler also stays on its public
+		// endpoint with the credential helper; the cache endpoint is requested
+		// separately.
+		if static || !remote || directCAS {
 			authMode = bazelv1beta.BazelExecutionAuthMode_BAZEL_EXECUTION_AUTH_MODE_STATIC
 		}
 
@@ -157,15 +156,29 @@ func newSetupExecutionCmdWithRemoteFlag(includeRemoteFlag bool) *cobra.Command {
 			out.CredentialHelperDomains = res.GetCredentialHelperDomains()
 
 			if directCAS {
-				storage, err := ensureBazelStorageCluster(ctx, tok, clusterName, bazelv1beta.BazelExecutionAuthMode_BAZEL_EXECUTION_AUTH_MODE_MTLS, enableRemoteAssetAPI, bazelStorageAccessMode(storageMode))
+				cache, err := ensureDirectBazelCache(ctx, tok, clusterName, enableRemoteAssetAPI)
 				if err != nil {
-					return fnerrors.Newf("failed to provision bazel storage cluster: %w", err)
+					return err
 				}
-				out, err = withDirectCAS(out, storage)
+				out, err = withDirectCAS(out, cache)
 				if err != nil {
 					return err
 				}
 			}
+		} else if directCAS {
+			cache, err := ensureDirectBazelCache(ctx, tok, clusterName, enableRemoteAssetAPI)
+			if err != nil {
+				return err
+			}
+			// The direct cache is always read-write.
+			uploadLocalResults := true
+			out, err = withDirectCAS(bazelRbeSetup{RemoteUploadLocalResults: &uploadLocalResults}, cache)
+			if err != nil {
+				return err
+			}
+			// Build events on a direct cache go to the scheduler's mTLS endpoint,
+			// which the client certificate authenticates.
+			out.BuildEventEndpoint = cache.GetBuildEventEndpoint()
 		} else {
 			res, err := ensureBazelStorageCluster(ctx, tok, clusterName, authMode, enableRemoteAssetAPI, bazelStorageAccessMode(storageMode))
 			if err != nil {
@@ -340,14 +353,30 @@ func bazelStorageSetup(response *bazelv1beta.EnsureStorageClusterResponse, authM
 	return out, nil
 }
 
+// ensureDirectBazelCache requests the cluster's storage endpoint that accepts
+// tenant client certificates, as nsc bazel cache setup --experimental_direct does.
+func ensureDirectBazelCache(ctx context.Context, tok api.TokenSource, clusterName string, enableRemoteAssetAPI bool) (*bazelv1beta.EnsureBazelCacheResponse, error) {
+	client := fnapi.NewBazelCacheServiceClientWithToken(tok)
+	req := makeEnsureBazelCacheRequest(1, true, enableRemoteAssetAPI, clusterName)
+	resp, err := retryBazelProvisioning(ctx, func() (*connect.Response[bazelv1beta.EnsureBazelCacheResponse], error) {
+		return client.EnsureBazelCache(ctx, connect.NewRequest(req))
+	})
+	if err != nil {
+		return nil, fnerrors.Newf("failed to provision bazel cache: %w", err)
+	}
+	return resp.Msg, nil
+}
+
 // withDirectCAS points the cache at the mTLS storage endpoint. Only the
 // scheduler and build event hosts keep using the credential helper.
-func withDirectCAS(out bazelRbeSetup, storage *bazelv1beta.EnsureStorageClusterResponse) (bazelRbeSetup, error) {
-	if storage.GetStorageEndpoint() == "" {
-		return bazelRbeSetup{}, fnerrors.Newf("received incomplete response (storage=%q)", storage.GetStorageEndpoint())
+func withDirectCAS(out bazelRbeSetup, cache *bazelv1beta.EnsureBazelCacheResponse) (bazelRbeSetup, error) {
+	// Without workload mTLS the server returned a bearer-authenticated endpoint,
+	// which a client certificate alone cannot use.
+	if !cache.GetUseWorkloadMtls() || cache.GetCacheEndpoint() == "" {
+		return bazelRbeSetup{}, fnerrors.Newf("server did not return a direct mTLS cache endpoint (cache=%q)", cache.GetCacheEndpoint())
 	}
-	out.StorageEndpoint = storage.GetStorageEndpoint()
-	out.RemoteAssetEndpoint = storage.GetRemoteAssetEndpoint()
+	out.StorageEndpoint = cache.GetCacheEndpoint()
+	out.RemoteAssetEndpoint = cache.GetRemoteAssetEndpoint()
 	domains, err := credentialHelperDomains(out.SchedulerEndpoint, out.BuildEventEndpoint)
 	if err != nil {
 		return bazelRbeSetup{}, err

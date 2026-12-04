@@ -276,6 +276,7 @@ func TestBazelSetupStorageModeValidation(t *testing.T) {
 		{name: "unknown direct endpoint", args: []string{"--experimental_direct=scheduler"}, want: "invalid --experimental_direct"},
 		{name: "direct with static", args: []string{"--experimental_direct=cas", "--static"}, want: "may not be used with --static or --token"},
 		{name: "direct with token", args: []string{"--remote=false", "--experimental_direct=cas", "--token=/nonexistent"}, want: "may not be used with --static or --token"},
+		{name: "direct with read only storage", args: []string{"--remote=false", "--storage=read-only", "--experimental_direct=cas"}, want: "may not be used with --storage=read-only"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := newSetupBazelCmd()
@@ -473,12 +474,13 @@ func TestWithDirectCAS(t *testing.T) {
 		BuildEventEndpoint:      "grpcs://reapih-abc.iad2-a.namespaced.app:443",
 		CredentialHelperDomains: []string{"tenant-main.iad2.bazel.namespaceapis.com", "reapih-abc.iad2-a.namespaced.app"},
 	}
-	storage := &bazelv1beta.EnsureStorageClusterResponse{
-		StorageEndpoint:     "grpcs://tenant-main.iad2.bazel-internal.namespaceapis.com:444",
+	cache := &bazelv1beta.EnsureBazelCacheResponse{
+		CacheEndpoint:       "grpcs://tenant-main.iad2.bazel-internal.namespaceapis.com:444",
 		RemoteAssetEndpoint: "grpcs://tenant-main.iad2.bazel-internal.namespaceapis.com:444",
+		UseWorkloadMtls:     true,
 	}
 
-	setup, err := withDirectCAS(execution, storage)
+	setup, err := withDirectCAS(execution, cache)
 	assert.NilError(t, err)
 	setup.ClientCert = "/tmp/client.cert"
 	setup.ClientKey = "/tmp/client.key"
@@ -497,6 +499,10 @@ func TestWithDirectCAS(t *testing.T) {
 	assert.Equal(t, strings.Count(got, "--credential_helper="), 1)
 	assert.Assert(t, !strings.Contains(got, "bazel.namespaceapis.com"), "public storage host in %s", got)
 
-	_, err = withDirectCAS(execution, &bazelv1beta.EnsureStorageClusterResponse{})
-	assert.ErrorContains(t, err, "incomplete response")
+	_, err = withDirectCAS(execution, &bazelv1beta.EnsureBazelCacheResponse{
+		CacheEndpoint:           "grpcs://tenant-main.iad2.bazel.namespaceapis.com:443",
+		HttpsCacheEndpoint:      "grpcs://tenant-main.iad2.bazel.namespaceapis.com:443",
+		CredentialHelperDomains: []string{"tenant-main.iad2.bazel.namespaceapis.com"},
+	})
+	assert.ErrorContains(t, err, "did not return a direct mTLS cache endpoint")
 }
