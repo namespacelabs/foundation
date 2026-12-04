@@ -273,6 +273,9 @@ func TestBazelSetupStorageModeValidation(t *testing.T) {
 		{name: "invalid mode", args: []string{"--storage=invalid"}, want: "invalid storage mode"},
 		{name: "read only with remote execution", args: []string{"--storage=read-only"}, want: "requires --remote=false"},
 		{name: "read only with remote asset API", args: []string{"--remote=false", "--storage=read-only", "--enable_remote_asset_api"}, want: "may not be used with --storage=read-only"},
+		{name: "mtls with remote execution", args: []string{"--mtls"}, want: "--mtls requires --remote=false"},
+		{name: "mtls with static", args: []string{"--remote=false", "--mtls", "--static"}, want: "may not be used with --static"},
+		{name: "mtls with token", args: []string{"--remote=false", "--mtls", "--token=/nonexistent"}, want: "may not be used with --static or --token"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := newSetupBazelCmd()

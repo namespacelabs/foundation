@@ -53,7 +53,7 @@ func newSetupBazelCmd() *cobra.Command {
 func newSetupExecutionCmdWithRemoteFlag(includeRemoteFlag bool) *cobra.Command {
 	var bazelRcPath, output, bazelCommand, clusterName, tokenFile, storageMode string
 	var staticDur time.Duration
-	var static, enableRemoteAssetAPI, disableBuildEvents bool
+	var static, mtls, enableRemoteAssetAPI, disableBuildEvents bool
 	remote := true
 
 	return fncobra.Cmd(&cobra.Command{
@@ -75,6 +75,7 @@ func newSetupExecutionCmdWithRemoteFlag(includeRemoteFlag bool) *cobra.Command {
 		if includeRemoteFlag {
 			flags.BoolVar(&remote, "remote", true, "If false, configure remote caching without remote execution.")
 			flags.StringVar(&storageMode, "storage", bazelStorageReadWrite, "Storage access mode. Valid options: read-only, read-write.")
+			flags.BoolVar(&mtls, "mtls", false, "With --remote=false, connect directly to the cache with a freshly issued mTLS client certificate instead of the credential helper.")
 		}
 	}).Do(func(ctx context.Context) error {
 		if storageMode != "" && storageMode != bazelStorageReadOnly && storageMode != bazelStorageReadWrite {
@@ -85,6 +86,12 @@ func newSetupExecutionCmdWithRemoteFlag(includeRemoteFlag bool) *cobra.Command {
 		}
 		if enableRemoteAssetAPI && storageMode == bazelStorageReadOnly {
 			return fnerrors.BadInputError("--enable_remote_asset_api may not be used with --storage=read-only")
+		}
+		if mtls && remote {
+			return fnerrors.BadInputError("--mtls requires --remote=false")
+		}
+		if mtls && (static || tokenFile != "") {
+			return fnerrors.BadInputError("--mtls may not be used with --static or --token")
 		}
 
 		var tok api.TokenSource
@@ -104,8 +111,9 @@ func newSetupExecutionCmdWithRemoteFlag(includeRemoteFlag bool) *cobra.Command {
 		}
 
 		authMode := bazelv1beta.BazelExecutionAuthMode_BAZEL_EXECUTION_AUTH_MODE_MTLS
-		// Cache-only setup uses public endpoints with either the credential helper or --static.
-		if static || !remote {
+		// Cache-only setup uses public endpoints with either the credential helper
+		// or --static, unless --mtls asks for the direct client-certificate endpoint.
+		if static || (!remote && !mtls) {
 			authMode = bazelv1beta.BazelExecutionAuthMode_BAZEL_EXECUTION_AUTH_MODE_STATIC
 		}
 
@@ -166,9 +174,10 @@ func newSetupExecutionCmdWithRemoteFlag(includeRemoteFlag bool) *cobra.Command {
 			}
 
 			out.IngressAuthToken = bearerToken
-		} else if remote {
-			// Cache-only setup uses the credential helper; execution still needs
-			// a client certificate alongside any bearer-authenticated endpoints.
+		} else if remote || mtls {
+			// Cache-only setup uses the credential helper unless --mtls is set;
+			// execution still needs a client certificate alongside any
+			// bearer-authenticated endpoints.
 			privateKeyPem, publicKeyPem, err := genPrivAndPublicKeysPEM()
 			if err != nil {
 				return fnerrors.Newf("failed to generate client key pair: %w", err)
