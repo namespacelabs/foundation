@@ -6,36 +6,47 @@ package buildkit
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	buildkit "github.com/moby/buildkit/client"
+	"github.com/rs/zerolog"
 	"namespacelabs.dev/foundation/internal/fnerrors"
 )
 
 const retryDelay = 200 * time.Millisecond
 
 func WaitReadiness(ctx context.Context, maxWait time.Duration, connect func(ctx context.Context) (*buildkit.Client, error)) error {
-	maxRetries := maxWait.Milliseconds() / retryDelay.Milliseconds()
+	ctx, cancel := context.WithTimeout(ctx, maxWait)
+	defer cancel()
 
-	var i int64
-	for {
-		ctx, cancel := context.WithTimeout(ctx, time.Second*10)
-		defer cancel()
-		c, err := connect(ctx)
+	var lastErr error
+	for ctx.Err() == nil {
+		probeCtx, cancelProbe := context.WithTimeout(ctx, 10*time.Second)
+		c, err := connect(probeCtx)
 		if err != nil {
+			cancelProbe()
+			if ctx.Err() != nil {
+				lastErr = err
+				break
+			}
 			return err
 		}
 
-		_, err = c.ListWorkers(ctx)
-		if err == nil {
+		_, lastErr = c.ListWorkers(probeCtx)
+		cancelProbe()
+		if err := c.Close(); err != nil {
+			zerolog.Ctx(ctx).Warn().Err(err).Msg("failed to close buildkit readiness client")
+		}
+		if lastErr == nil {
 			return nil
 		}
 
-		if i >= maxRetries {
-			return fnerrors.Newf("buildkit never became ready, last error: %w", err)
+		select {
+		case <-ctx.Done():
+		case <-time.After(retryDelay):
 		}
-
-		i++
-		time.Sleep(retryDelay)
 	}
+
+	return fnerrors.Newf("buildkit never became ready, last error: %w", errors.Join(ctx.Err(), lastErr))
 }
