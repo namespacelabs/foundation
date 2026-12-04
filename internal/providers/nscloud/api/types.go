@@ -475,6 +475,7 @@ type Resource struct {
 type ResourceSummary_Resource_Container struct {
 	Id               string                             `json:"id,omitempty"`
 	Name             string                             `json:"name,omitempty"`
+	ImageRef         string                             `json:"image_ref,omitempty"`
 	StartedAt        *time.Time                         `json:"started_at,omitempty"`
 	TerminatedAt     *time.Time                         `json:"terminated_at,omitempty"`
 	Ready            bool                               `json:"ready,omitempty"`

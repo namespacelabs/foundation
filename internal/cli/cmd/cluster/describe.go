@@ -103,6 +103,9 @@ func NewDescribeCmd() *cobra.Command {
 
 				for _, x := range ctr.Container {
 					fmt.Fprintf(out, "    Container %s\n", x.Id)
+					if x.ImageRef != "" {
+						fmt.Fprintf(out, "      Image: %s\n", x.ImageRef)
+					}
 					for _, port := range x.ExportedPort {
 						fmt.Fprintf(out, "      Exported port: %s/%d -> %d\n", port.Proto, port.ContainerPort, port.ExportedPort)
 					}
