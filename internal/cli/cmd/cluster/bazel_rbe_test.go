@@ -273,9 +273,9 @@ func TestBazelSetupStorageModeValidation(t *testing.T) {
 		{name: "invalid mode", args: []string{"--storage=invalid"}, want: "invalid storage mode"},
 		{name: "read only with remote execution", args: []string{"--storage=read-only"}, want: "requires --remote=false"},
 		{name: "read only with remote asset API", args: []string{"--remote=false", "--storage=read-only", "--enable_remote_asset_api"}, want: "may not be used with --storage=read-only"},
-		{name: "mtls with remote execution", args: []string{"--mtls"}, want: "--mtls requires --remote=false"},
-		{name: "mtls with static", args: []string{"--remote=false", "--mtls", "--static"}, want: "may not be used with --static"},
-		{name: "mtls with token", args: []string{"--remote=false", "--mtls", "--token=/nonexistent"}, want: "may not be used with --static or --token"},
+		{name: "unknown direct endpoint", args: []string{"--experimental_direct=scheduler"}, want: "invalid --experimental_direct"},
+		{name: "direct with static", args: []string{"--experimental_direct=cas", "--static"}, want: "may not be used with --static or --token"},
+		{name: "direct with token", args: []string{"--remote=false", "--experimental_direct=cas", "--token=/nonexistent"}, want: "may not be used with --static or --token"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := newSetupBazelCmd()
@@ -461,4 +461,42 @@ func TestRetryBazelProvisioning(t *testing.T) {
 			t.Fatalf("attempts = %d, want 1", attempts)
 		}
 	})
+}
+
+func TestWithDirectCAS(t *testing.T) {
+	t.Parallel()
+
+	execution := bazelRbeSetup{
+		SchedulerEndpoint:       "grpcs://reapih-abc.iad2-a.namespaced.app:443",
+		StorageEndpoint:         "grpcs://tenant-main.iad2.bazel.namespaceapis.com:443",
+		RemoteAssetEndpoint:     "grpcs://tenant-main.iad2.bazel.namespaceapis.com:443",
+		BuildEventEndpoint:      "grpcs://reapih-abc.iad2-a.namespaced.app:443",
+		CredentialHelperDomains: []string{"tenant-main.iad2.bazel.namespaceapis.com", "reapih-abc.iad2-a.namespaced.app"},
+	}
+	storage := &bazelv1beta.EnsureStorageClusterResponse{
+		StorageEndpoint:     "grpcs://tenant-main.iad2.bazel-internal.namespaceapis.com:444",
+		RemoteAssetEndpoint: "grpcs://tenant-main.iad2.bazel-internal.namespaceapis.com:444",
+	}
+
+	setup, err := withDirectCAS(execution, storage)
+	assert.NilError(t, err)
+	setup.ClientCert = "/tmp/client.cert"
+	setup.ClientKey = "/tmp/client.key"
+	config, err := toBazelExecutionConfig(context.Background(), setup, "build", true, false)
+	assert.NilError(t, err)
+	got := string(config)
+	for _, want := range []string{
+		"build --remote_executor=grpcs://reapih-abc.iad2-a.namespaced.app:443\n",
+		"build --remote_cache=grpcs://tenant-main.iad2.bazel-internal.namespaceapis.com:444\n",
+		"build --experimental_remote_downloader=grpcs://tenant-main.iad2.bazel-internal.namespaceapis.com:444\n",
+		"build --tls_client_certificate=/tmp/client.cert\n",
+		"build --credential_helper=*.reapih-abc.iad2-a.namespaced.app=" + BazelCredHelperBinary + "\n",
+	} {
+		assert.Assert(t, strings.Contains(got, want), "missing %q in %s", want, got)
+	}
+	assert.Equal(t, strings.Count(got, "--credential_helper="), 1)
+	assert.Assert(t, !strings.Contains(got, "bazel.namespaceapis.com"), "public storage host in %s", got)
+
+	_, err = withDirectCAS(execution, &bazelv1beta.EnsureStorageClusterResponse{})
+	assert.ErrorContains(t, err, "incomplete response")
 }
