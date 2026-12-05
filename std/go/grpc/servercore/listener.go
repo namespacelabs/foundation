@@ -428,7 +428,7 @@ func ListenAndGracefullyShutdownGRPC(ctx context.Context, label string, srv *grp
 	return listenAndGracefullyShutdown(ctx, label, func() error {
 		return srv.Serve(lis)
 	}, func() error {
-		gracefulStop.wait()
+		gracefulStop.wait(label, serverDrainTimeout())
 		return nil
 	})
 }
@@ -455,9 +455,23 @@ func (s *grpcGracefulStop) start() {
 	})
 }
 
-func (s *grpcGracefulStop) wait() {
+func (s *grpcGracefulStop) wait(label string, timeout time.Duration) {
 	s.start()
-	<-s.done
+	if timeout <= 0 {
+		<-s.done
+		return
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case <-s.done:
+	case <-timer.C:
+		core.ZLog.Warn().Str("what", label).Dur("timeout", timeout).Msg("gRPC graceful drain timed out; forcing stop")
+		s.srv.Stop()
+		<-s.done
+	}
 }
 
 func ListenAndGracefullyShutdownHTTP(ctx context.Context, label string, srv *http.Server, lis net.Listener) error {
@@ -466,7 +480,20 @@ func ListenAndGracefullyShutdownHTTP(ctx context.Context, label string, srv *htt
 	}, func() error {
 		// We get here once ctx is already cancelled.
 		// So continue shutting down in the background.
-		return srv.Shutdown(context.Background())
+		timeout := serverDrainTimeout()
+		if timeout <= 0 {
+			return srv.Shutdown(context.Background())
+		}
+
+		drainCtx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+
+		err := srv.Shutdown(drainCtx)
+		if errors.Is(err, context.DeadlineExceeded) {
+			core.ZLog.Warn().Str("what", label).Dur("timeout", timeout).Msg("HTTP graceful drain timed out; forcing close")
+			return srv.Close()
+		}
+		return err
 	})
 }
 

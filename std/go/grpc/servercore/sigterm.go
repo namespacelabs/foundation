@@ -15,8 +15,36 @@ import (
 	nsgrpc "namespacelabs.dev/foundation/std/go/grpc"
 )
 
-// How long do we expect it would take Kubernetes to notice that we're no longer ready.
-const readinessPropagationDelay = 15 * time.Second
+const (
+	// How long do we expect it would take Kubernetes to notice that we're no longer ready.
+	defaultReadinessPropagationDelay = 15 * time.Second
+
+	readinessPropagationDelayEnv = "FOUNDATION_GRPCSERVER_READINESS_PROPAGATION_DELAY"
+	drainTimeoutEnv              = "FOUNDATION_GRPCSERVER_DRAIN_TIMEOUT"
+)
+
+func readinessPropagationDelay() time.Duration {
+	return parseDurationEnv(readinessPropagationDelayEnv, defaultReadinessPropagationDelay)
+}
+
+func serverDrainTimeout() time.Duration {
+	return parseDurationEnv(drainTimeoutEnv, 0)
+}
+
+func parseDurationEnv(key string, defaultValue time.Duration) time.Duration {
+	v := os.Getenv(key)
+	if v == "" {
+		return defaultValue
+	}
+
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		core.ZLog.Warn().Str("env", key).Str("value", v).Dur("default", defaultValue).Msg("invalid duration env var; using default")
+		return defaultValue
+	}
+
+	return d
+}
 
 // runShutdownPhases waits for readiness propagation, then runs the lameduck
 // phase followed by the drain phase.
@@ -65,10 +93,11 @@ func handleGracefulShutdown(ctx context.Context, finishShutdown func()) {
 		t := time.Now()
 		core.MarkShutdownStarted()
 
+		delay := readinessPropagationDelay()
 		runShutdownPhases(func() {
 			delta := time.Since(t)
-			if delta < readinessPropagationDelay {
-				dur := readinessPropagationDelay - delta
+			if delta < delay {
+				dur := delay - delta
 				core.ZLog.Info().Dur("duration", dur).Msg("waiting for readiness propagation")
 				time.Sleep(dur)
 			}

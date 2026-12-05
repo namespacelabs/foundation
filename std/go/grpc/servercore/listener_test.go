@@ -440,3 +440,182 @@ func TestListenAndGracefullyShutdownGRPC_LameduckThenShutdown(t *testing.T) {
 		t.Fatal("shutdown did not return")
 	}
 }
+
+func TestListenAndGracefullyShutdownGRPC_DrainTimeoutForcesStop(t *testing.T) {
+	t.Setenv(drainTimeoutEnv, "50ms")
+
+	srv := grpc.NewServer()
+	health := &blockingHealthServer{
+		started: make(chan struct{}),
+		finish:  make(chan struct{}),
+	}
+	grpc_health_v1.RegisterHealthServer(srv, health)
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer lis.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		cancel()
+		select {
+		case <-health.finish:
+		default:
+			close(health.finish)
+		}
+	}()
+
+	label := "test-timeout-" + strconv.FormatUint(grpcLameduckTestID.Add(1), 10)
+	shutdownErr := make(chan error, 1)
+	go func() { shutdownErr <- ListenAndGracefullyShutdownGRPC(ctx, label, srv, lis) }()
+
+	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("create client: %v", err)
+	}
+	defer conn.Close()
+
+	inflightErr := make(chan error, 1)
+	go func() {
+		_, err := grpc_health_v1.NewHealthClient(conn).Check(context.Background(), &grpc_health_v1.HealthCheckRequest{})
+		inflightErr <- err
+	}()
+
+	select {
+	case <-health.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight RPC did not start")
+	}
+
+	cancel()
+
+	select {
+	case err := <-shutdownErr:
+		if err != nil {
+			t.Fatalf("ListenAndGracefullyShutdownGRPC returned: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdown did not return after drain timeout")
+	}
+
+	select {
+	case err := <-inflightErr:
+		if err == nil {
+			t.Fatal("expected in-flight RPC to fail after forced stop")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight RPC did not return after forced stop")
+	}
+}
+
+func TestListenAndGracefullyShutdownHTTP_DrainTimeoutForcesClose(t *testing.T) {
+	for _, h2c := range []bool{false, true} {
+		name := "http1"
+		if h2c {
+			name = "h2c"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(drainTimeoutEnv, "50ms")
+
+			started := make(chan struct{})
+			release := make(chan struct{})
+			defer close(release)
+
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				close(started)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+				}
+			})
+
+			var srv *http.Server
+			if h2c {
+				srv = NewHttp2CapableServer(handler, HTTPOptions{})
+			} else {
+				srv = &http.Server{Handler: handler}
+			}
+
+			lis, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("listen: %v", err)
+			}
+			defer lis.Close()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			shutdownErr := make(chan error, 1)
+			go func() { shutdownErr <- ListenAndGracefullyShutdownHTTP(ctx, "http-"+name, srv, lis) }()
+
+			var client *http.Client
+			if h2c {
+				tr := &http2.Transport{
+					AllowHTTP: true,
+					DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
+						return (&net.Dialer{}).DialContext(ctx, network, addr)
+					},
+				}
+				defer tr.CloseIdleConnections()
+				client = &http.Client{Transport: tr}
+			} else {
+				client = &http.Client{}
+			}
+
+			reqErr := make(chan error, 1)
+			go func() {
+				resp, err := client.Get("http://" + lis.Addr().String())
+				if err == nil {
+					_ = resp.Body.Close()
+				}
+				reqErr <- err
+			}()
+
+			select {
+			case <-started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("in-flight HTTP request did not start")
+			}
+
+			lameduckDone := make(chan error, 1)
+			if h2c {
+				go func() {
+					lameduckDone <- srv.Shutdown(context.Background())
+				}()
+			}
+
+			cancel()
+
+			select {
+			case err := <-shutdownErr:
+				if err != nil {
+					t.Fatalf("ListenAndGracefullyShutdownHTTP returned: %v", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("HTTP shutdown did not return after drain timeout")
+			}
+
+			if h2c {
+				select {
+				case err := <-lameduckDone:
+					if err != nil && !errors.Is(err, http.ErrServerClosed) {
+						t.Fatalf("lameduck Shutdown returned: %v", err)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("lameduck Shutdown did not return after forced close")
+				}
+			}
+
+			select {
+			case err := <-reqErr:
+				if err == nil {
+					t.Fatal("expected in-flight HTTP request to fail after forced close")
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("in-flight HTTP request did not return after forced close")
+			}
+		})
+	}
+}

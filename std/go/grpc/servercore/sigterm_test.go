@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 )
 
 // TestRunShutdownPhases verifies that readiness propagation completes before
@@ -130,4 +131,32 @@ func sameSet(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func TestShutdownDurationEnvVars(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		readinessEnv string
+		drainEnv     string
+		wantDelay    time.Duration
+		wantDrain    time.Duration
+	}{
+		{name: "defaults", wantDelay: defaultReadinessPropagationDelay, wantDrain: 0},
+		{name: "zero readiness delay", readinessEnv: "0s", wantDelay: 0, wantDrain: 0},
+		{name: "custom durations", readinessEnv: "2s", drainEnv: "20s", wantDelay: 2 * time.Second, wantDrain: 20 * time.Second},
+		{name: "negative falls back to default", readinessEnv: "-1s", drainEnv: "-5s", wantDelay: defaultReadinessPropagationDelay, wantDrain: 0},
+		{name: "invalid falls back to default", readinessEnv: "nope", drainEnv: "bad", wantDelay: defaultReadinessPropagationDelay, wantDrain: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(readinessPropagationDelayEnv, tc.readinessEnv)
+			t.Setenv(drainTimeoutEnv, tc.drainEnv)
+
+			if got := readinessPropagationDelay(); got != tc.wantDelay {
+				t.Errorf("readinessPropagationDelay() = %v, want %v", got, tc.wantDelay)
+			}
+			if got := serverDrainTimeout(); got != tc.wantDrain {
+				t.Errorf("serverDrainTimeout() = %v, want %v", got, tc.wantDrain)
+			}
+		})
+	}
 }
