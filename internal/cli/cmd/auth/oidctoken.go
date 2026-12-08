@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"namespacelabs.dev/foundation/internal/auth"
+	tokencmd "namespacelabs.dev/foundation/internal/cli/cmd/token"
 	"namespacelabs.dev/foundation/internal/cli/fncobra"
 	"namespacelabs.dev/foundation/internal/fnapi"
 	"namespacelabs.dev/foundation/internal/fnerrors"
@@ -24,6 +25,7 @@ func NewExchangeOIDCTokenCmd() *cobra.Command {
 	token := cmd.Flags().String("token", "", "The OIDC token to use for authentication.")
 	tenantId := cmd.Flags().String("tenant_id", "", "What tenant to authenticate.")
 	duration := fncobra.Duration(cmd.Flags(), "duration", 0, "How long the exchanged Namespace token should last (maximum 24h).")
+	grants := cmd.Flags().StringArray("grant", nil, `Restrict token permissions to a subset of the trust's permissions (repeatable JSON). Format: {"resource_type":"...","resource_id":"...","actions":["..."]}. If omitted, preserves the trust's permissions or tenant defaults.`)
 
 	return fncobra.Cmd(cmd).Do(func(ctx context.Context) error {
 		if *token == "" {
@@ -34,7 +36,12 @@ func NewExchangeOIDCTokenCmd() *cobra.Command {
 			return fnerrors.Newf("--tenant_id is required")
 		}
 
-		res, err := fnapi.ExchangeOIDCToken(ctx, *tenantId, *token, *duration)
+		permissions, err := tokencmd.ParseGrants(*grants)
+		if err != nil {
+			return err
+		}
+
+		res, err := fnapi.ExchangeOIDCToken(ctx, *tenantId, *token, *duration, permissions)
 		if err != nil {
 			return err
 		}
