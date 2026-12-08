@@ -41,9 +41,10 @@ type ExchangeAWSCognitoJWTRequest struct {
 }
 
 type ExchangeOIDCTokenRequest struct {
-	TenantId  string `json:"tenant_id,omitempty"`
-	OidcToken string `json:"oidc_token,omitempty"`
-	Duration  string `json:"duration,omitempty"`
+	TenantId   string               `json:"tenant_id,omitempty"`
+	OidcToken  string               `json:"oidc_token,omitempty"`
+	Duration   string               `json:"duration,omitempty"`
+	Permission []*v1beta.Permission `json:"permission,omitempty"`
 }
 
 type ExchangeTenantTokenForClientCertRequest struct {
@@ -122,8 +123,8 @@ func ExchangeCircleciToken(ctx context.Context, token string) (ExchangeCircleciT
 	return res, nil
 }
 
-func ExchangeOIDCToken(ctx context.Context, tenantID, token string, duration time.Duration) (ExchangeTokenResponse, error) {
-	req := ExchangeOIDCTokenRequest{TenantId: tenantID, OidcToken: token}
+func ExchangeOIDCToken(ctx context.Context, tenantID, token string, duration time.Duration, permissions []*v1beta.Permission) (ExchangeTokenResponse, error) {
+	req := ExchangeOIDCTokenRequest{TenantId: tenantID, OidcToken: token, Permission: permissions}
 	if duration > 0 {
 		req.Duration = protobufDuration(duration)
 	}
