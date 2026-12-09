@@ -13,8 +13,15 @@ import (
 	"namespacelabs.dev/foundation/std/pkggraph"
 )
 
+type protoDescriptorPoolKey struct{}
+
+func WithSharedProtoDescriptors(ctx context.Context) context.Context {
+	return context.WithValue(ctx, protoDescriptorPoolKey{}, &protos.DescriptorPool{})
+}
+
 func MakeProtoParseOpts(ctx context.Context, p pkggraph.PackageLoader, workspace *schema.Workspace) (protos.ParseOpts, error) {
 	opts := protos.ParseOpts{}
+	opts.Descriptors, _ = ctx.Value(protoDescriptorPoolKey{}).(*protos.DescriptorPool)
 
 	for _, w := range workspace.ExperimentalProtoModuleImports {
 		loc, err := p.Resolve(ctx, schema.PackageName(w.ModuleName))
