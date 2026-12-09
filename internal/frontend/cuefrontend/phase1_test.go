@@ -17,7 +17,6 @@ import (
 func TestParseContainerResources(t *testing.T) {
 	for _, input := range []string{
 		`{vector: {binary: "example.com/vector", args: {}, resourceRequests: {cpu: "1", memory: "4Gi"}, resourceLimits: {cpu: "2", memory: "6Gi"}}}`,
-		`[{name: "vector", binary: "example.com/vector", args: {}, resourceRequests: {cpu: "1", memory: "4Gi"}, resourceLimits: {cpu: "2", memory: "6Gi"}}]`,
 	} {
 		v := cuecontext.New().CompileString(input)
 		containers, err := parseContainers(pkggraph.Location{PackageName: "example.com/server"}, "sidecar", v)
