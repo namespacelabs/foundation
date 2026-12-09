@@ -7,6 +7,7 @@ package client
 import (
 	"context"
 	"net/url"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8s "k8s.io/client-go/kubernetes"
@@ -23,7 +24,10 @@ import (
 	"namespacelabs.dev/foundation/std/tasks"
 )
 
-var hostEnvConfigType = cfg.DefineConfigType[*HostEnv]()
+var (
+	hostEnvConfigType         = cfg.DefineConfigType[*HostEnv]()
+	externalIngressConfigType = cfg.DefineConfigType[*ExternalIngress]()
+)
 
 type ClusterConfiguration struct {
 	Config                  clientcmdapi.Config
@@ -45,11 +49,12 @@ var (
 )
 
 type Prepared struct {
-	Clientset     *k8s.Clientset
-	RESTConfig    *rest.Config
-	ClientConfig  clientcmd.ClientConfig
-	HostEnv       *HostEnv
-	Configuration ClusterConfiguration
+	Clientset       *k8s.Clientset
+	RESTConfig      *rest.Config
+	ClientConfig    clientcmd.ClientConfig
+	HostEnv         *HostEnv
+	ExternalIngress *ExternalIngress
+	Configuration   ClusterConfiguration
 }
 
 func RegisterConfigurationProvider(name string, p ProviderFunc) {
@@ -152,12 +157,22 @@ func NewClient(ctx context.Context, cfg cfg.Configuration) (*Prepared, error) {
 		return nil, err
 	}
 
+	externalIngress, err := CheckGetExternalIngress(cfg)
+	if err != nil {
+		return nil, err
+	}
+
 	computed, err := computeConfig(ctx, hostEnv, cfg)
 	if err != nil {
 		return nil, err
 	}
 
-	return NewClientFromResult(ctx, hostEnv, computed)
+	prepared, err := NewClientFromResult(ctx, hostEnv, computed)
+	if err != nil {
+		return nil, err
+	}
+	prepared.ExternalIngress = externalIngress
+	return prepared, nil
 }
 
 func NewClientFromResult(ctx context.Context, hostEnv *HostEnv, computed *configResult) (*Prepared, error) {
@@ -223,6 +238,17 @@ func CheckGetHostEnv(cfg cfg.Configuration) (*HostEnv, error) {
 		return nil, fnerrors.UsageError("Try running one `ns prepare local` or `ns prepare eks`", "%s: no kubernetes configuration available", cfg.EnvKey())
 	}
 	return hostEnv, nil
+}
+
+func CheckGetExternalIngress(cfg cfg.Configuration) (*ExternalIngress, error) {
+	ext, ok := externalIngressConfigType.CheckGet(cfg)
+	if !ok {
+		return nil, nil
+	}
+	if strings.TrimSpace(ext.ServiceNamespace) == "" || strings.TrimSpace(ext.ServiceName) == "" {
+		return nil, fnerrors.BadInputError("%s: external ingress requires both service_namespace and service_name", cfg.EnvKey())
+	}
+	return ext, nil
 }
 
 func IsInclusterClient(c *k8s.Clientset) bool {

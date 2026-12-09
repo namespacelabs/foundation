@@ -32,3 +32,8 @@ message DeploymentPlanning {
         repeated foundation.schema.Label node_selector      = 2;
     }
 }
+
+message ExternalIngress {
+    string service_namespace = 1;
+    string service_name      = 2;
+}
