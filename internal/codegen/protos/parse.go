@@ -5,6 +5,7 @@
 package protos
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"io/fs"
@@ -12,10 +13,12 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	dpb "github.com/golang/protobuf/protoc-gen-go/descriptor"
 	"github.com/jhump/protoreflect/desc"
 	"github.com/jhump/protoreflect/desc/protoparse"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"namespacelabs.dev/foundation/internal/fnerrors"
 	"namespacelabs.dev/foundation/internal/uniquestrings"
@@ -28,10 +31,38 @@ import (
 )
 
 type ParseOpts struct {
+	Descriptors  *DescriptorPool
 	KnownModules []struct {
 		ModuleName string
 		FS         fs.FS
 	}
+}
+
+// DescriptorPool shares identical, read-only descriptors within one command.
+type DescriptorPool struct {
+	mu    sync.Mutex
+	files map[[32]byte]*descriptorpb.FileDescriptorProto
+}
+
+func (p *DescriptorPool) share(files []*descriptorpb.FileDescriptorProto) error {
+	for i, file := range files {
+		encoded, err := (proto.MarshalOptions{Deterministic: true}).Marshal(file)
+		if err != nil {
+			return err
+		}
+		key := sha256.Sum256(encoded)
+		p.mu.Lock()
+		if p.files == nil {
+			p.files = map[[32]byte]*descriptorpb.FileDescriptorProto{}
+		}
+		if previous := p.files[key]; previous != nil {
+			files[i] = previous
+		} else {
+			p.files[key] = file
+		}
+		p.mu.Unlock()
+	}
+	return nil
 }
 
 type bufWork struct {
@@ -168,7 +199,20 @@ func (opts ParseOpts) ParseAtLocation(fsys fs.FS, loc Location, files []string) 
 		protosrcs.Add(loc.Rel(srcfile))
 	}
 
-	return opts.Parse(fsys, protosrcs.Strings())
+	parsed, err := opts.Parse(fsys, protosrcs.Strings())
+	if err != nil {
+		return nil, err
+	}
+	// Parse rewrites cross-module imports before descriptors become shared.
+	if opts.Descriptors != nil {
+		if err := opts.Descriptors.share(parsed.File); err != nil {
+			return nil, err
+		}
+		if err := opts.Descriptors.share(parsed.Dependency); err != nil {
+			return nil, err
+		}
+	}
+	return parsed, nil
 }
 
 type protoList struct {

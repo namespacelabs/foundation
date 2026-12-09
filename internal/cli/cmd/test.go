@@ -98,6 +98,7 @@ func NewTestCmd() *cobra.Command {
 		}
 
 		ctx := prepareContext(originalCtx, rocketShip, concurrentTests)
+		ctx = parsing.WithSharedProtoDescriptors(ctx)
 
 		if rocketShip || concurrentTests > 1 {
 			parallel = true
