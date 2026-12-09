@@ -302,7 +302,7 @@ func useRemoteClusterViaMtls(ctx context.Context, bc cluster.BuilderConfig) (*Ga
 
 func waitReadiness(ctx context.Context, connect func(ctx context.Context) (*buildkit.Client, error)) error {
 	return tasks.Action("buildkit.wait-until-ready").Run(ctx, func(ctx context.Context) error {
-		return buildkitfw.WaitReadiness(ctx, 5*time.Second, connect)
+		return buildkitfw.WaitReadiness(ctx, time.Minute, connect)
 	})
 }
 
