@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"connectrpc.com/connect"
+	"github.com/stretchr/testify/assert"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
@@ -126,6 +127,7 @@ func TestQueuesDescribeJSON(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fake := installFakeClient(t)
 			fake.currentSettings.EgressPolicyTag = "restricted"
+			fake.currentSettings.ProtectedEnvironmentVariables = []string{"BASH_ENV", "GIT_CONFIG_*"}
 			stdout, err := runBuildkiteCommand(t, "queue", name, "queue-1", "--output", "json")
 			if err != nil {
 				t.Fatalf("command failed: %v", err)
@@ -137,6 +139,7 @@ func TestQueuesDescribeJSON(t *testing.T) {
 			if fake.getQueueID != "queue-1" || output.GetQueue().GetId() != "queue-1" || output.GetQueue().GetSettings().GetEgressPolicyTag() != "restricted" {
 				t.Fatalf("queue ID = %q, output = %#v", fake.getQueueID, output)
 			}
+			assert.Equal(t, []string{"BASH_ENV", "GIT_CONFIG_*"}, output.GetQueue().GetSettings().GetProtectedEnvironmentVariables())
 		})
 	}
 }
@@ -144,6 +147,7 @@ func TestQueuesDescribeJSON(t *testing.T) {
 func TestQueuesDescribePlain(t *testing.T) {
 	fake := installFakeClient(t)
 	fake.currentSettings.EgressPolicyTag = "restricted"
+	fake.currentSettings.ProtectedEnvironmentVariables = []string{"BASH_ENV", "GIT_CONFIG_*"}
 	fake.currentSettings.Permissions = &buildkitepb.Permissions{
 		PermissionsType: buildkitepb.PermissionsType_CUSTOM,
 		WorkloadPermissions: []*iamv1beta.Permission{
@@ -160,6 +164,7 @@ func TestQueuesDescribePlain(t *testing.T) {
 		"Name:          default",
 		"Permissions:   CUSTOM",
 		"Egress Policy: restricted",
+		"Protected Environment Variables: BASH_ENV, GIT_CONFIG_*",
 		"Resource: vault/object secret-1",
 		"Actions:  read, list",
 		"OpenTelemetry:",
@@ -185,7 +190,7 @@ func TestQueuesDescribePlainOmitsUnsetSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("command failed: %v", err)
 	}
-	for _, unwanted := range []string{"Settings:", "Permissions:", "Egress Policy:", "Cache Volume Commit:", "OpenTelemetry:"} {
+	for _, unwanted := range []string{"Settings:", "Permissions:", "Egress Policy:", "Cache Volume Commit:", "Protected Environment Variables:", "OpenTelemetry:"} {
 		if strings.Contains(string(stdout), unwanted) {
 			t.Errorf("output contains %q:\n%s", unwanted, stdout)
 		}
@@ -224,6 +229,7 @@ func TestQueuesDescribePlainCacheVolumeCommit(t *testing.T) {
 func TestQueuesDescribeSpecRoundTripsThroughUpdate(t *testing.T) {
 	fake := installFakeClient(t)
 	fake.currentSettings.EgressPolicyTag = "restricted"
+	fake.currentSettings.ProtectedEnvironmentVariables = []string{"BASH_ENV", "GIT_CONFIG_*"}
 	fake.currentSettings.Permissions = &buildkitepb.Permissions{
 		PermissionsType: buildkitepb.PermissionsType_CUSTOM,
 		WorkloadPermissions: []*iamv1beta.Permission{
@@ -239,6 +245,7 @@ func TestQueuesDescribeSpecRoundTripsThroughUpdate(t *testing.T) {
 	if strings.Contains(string(stdout), "queue-1") || !strings.Contains(string(stdout), "egress_policy_tag") || !strings.Contains(string(stdout), "open_telemetry_settings") {
 		t.Fatalf("spec output = %s, want only settings with proto field names", stdout)
 	}
+	assert.Contains(t, string(stdout), "protected_environment_variables")
 
 	specPath := filepath.Join(t.TempDir(), "spec.json")
 	if err := os.WriteFile(specPath, stdout, 0o600); err != nil {
@@ -343,6 +350,7 @@ func TestQueuesUpdatePlainOutput(t *testing.T) {
 func TestQueuesUpdateReset(t *testing.T) {
 	fake := installFakeClient(t)
 	fake.currentSettings.CacheVolumeSettings = &buildkitepb.CacheVolumeSettings{Commit: buildkitepb.CacheVolumeSettings_CACHE_VOLUME_COMMIT_NEVER}
+	fake.currentSettings.ProtectedEnvironmentVariables = []string{"BASH_ENV"}
 	if _, err := runBuildkiteCommand(t, "queues", "update", "queue-1", "--reset"); err != nil {
 		t.Fatalf("command failed: %v", err)
 	}
@@ -368,6 +376,7 @@ func TestQueuesUpdateSpecFileReplacesSettingsWithoutFetch(t *testing.T) {
     "workload_permissions": [{"resource_type":"vault/object","resource_id":"secret-1","actions":["read"]}]
   },
   "egress_policy_tag": "restricted",
+  "protected_environment_variables": ["BASH_ENV", "GIT_CONFIG_*"],
   "cache_volume_settings": {"commit": "CACHE_VOLUME_COMMIT_NEVER"},
   "open_telemetry_settings": {
     "otlp_endpoint": "https://otel.example.com:4318",
@@ -402,6 +411,7 @@ func TestQueuesUpdateSpecFileReplacesSettingsWithoutFetch(t *testing.T) {
 	if got := settings.GetCacheVolumeSettings().GetCommit(); got != buildkitepb.CacheVolumeSettings_CACHE_VOLUME_COMMIT_NEVER {
 		t.Fatalf("cache volume commit = %v, want NEVER", got)
 	}
+	assert.Equal(t, []string{"BASH_ENV", "GIT_CONFIG_*"}, settings.GetProtectedEnvironmentVariables())
 	unknown := settings.ProtoReflect().GetUnknown()
 	if strings.Contains(string(unknown), "future-setting") {
 		t.Fatalf("settings preserved fetched field during complete replacement: %q", unknown)
@@ -467,7 +477,7 @@ func TestQueuesResetPermissionsPreservesEgressPolicy(t *testing.T) {
 func TestQueuesUpdateRequiresMode(t *testing.T) {
 	installFakeClient(t)
 	_, err := runBuildkiteCommand(t, "queues", "update", "queue-1")
-	if err == nil || !strings.Contains(err.Error(), "--workload_permissions, --reset_permissions, --cache_volume_commit, --reset_cache_volume_commit, --egress_policy, --remove_egress_policy, or --reset is required") {
+	if err == nil || !strings.Contains(err.Error(), "--workload_permissions, --reset_permissions, --cache_volume_commit, --reset_cache_volume_commit, --egress_policy, --remove_egress_policy, --protected_environment_variables, --no_protected_environment_variables, or --reset is required") {
 		t.Fatalf("error = %v, want required mode error", err)
 	}
 }
@@ -521,11 +531,14 @@ func TestQueuesUpdateRejectsInvalidCacheVolumeCommit(t *testing.T) {
 	}
 }
 
-func TestQueuesUpdateRejectsConflictingCacheVolumeFlags(t *testing.T) {
+func TestQueuesUpdateRejectsConflictingFlags(t *testing.T) {
 	for _, flags := range [][]string{
 		{"--cache_volume_commit", "NEVER", "--reset_cache_volume_commit"},
 		{"--cache_volume_commit", "DEFAULT", "--reset"},
 		{"--reset_cache_volume_commit", "--reset"},
+		{"--protected_environment_variables", "BASH_ENV", "--no_protected_environment_variables"},
+		{"--protected_environment_variables", "BASH_ENV", "--reset"},
+		{"--no_protected_environment_variables", "--reset"},
 	} {
 		t.Run(strings.Join(flags, " "), func(t *testing.T) {
 			fake := installFakeClient(t)
@@ -538,6 +551,46 @@ func TestQueuesUpdateRejectsConflictingCacheVolumeFlags(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestQueuesUpdateProtectedEnvironmentVariables(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{name: "replace", args: []string{"--protected_environment_variables", "BASH_ENV,GIT_CONFIG_*", "--protected_environment_variables", "TOKEN_*"}, want: []string{"BASH_ENV", "GIT_CONFIG_*", "TOKEN_*"}},
+		{name: "wildcard", args: []string{"--protected_environment_variables", "*"}, want: []string{"*"}},
+		{name: "clear", args: []string{"--no_protected_environment_variables"}},
+		{name: "unrelated update", args: []string{"--cache_volume_commit", "NEVER"}, want: []string{"OLD_SECRET"}},
+		{name: "clear false", args: []string{"--no_protected_environment_variables=false", "--cache_volume_commit", "NEVER"}, want: []string{"OLD_SECRET"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := installFakeClient(t)
+			fake.currentSettings.EgressPolicyTag = "restricted"
+			fake.currentSettings.OpenTelemetrySettings = testOpenTelemetrySettings()
+			fake.currentSettings.ProtectedEnvironmentVariables = []string{"OLD_SECRET"}
+			fake.currentSettings.ProtoReflect().SetUnknown(protowire.AppendString(protowire.AppendTag(nil, 100, protowire.BytesType), "future-setting"))
+			_, err := runBuildkiteCommand(t, append([]string{"queue", "update", "queue-1"}, tc.args...)...)
+			if !assert.NoError(t, err) || !assert.NotNil(t, fake.updateRequest) {
+				return
+			}
+			want := proto.Clone(fake.currentSettings).(*buildkitepb.QueueSettings)
+			want.ProtectedEnvironmentVariables = tc.want
+			if tc.name == "unrelated update" || tc.name == "clear false" {
+				want.CacheVolumeSettings = &buildkitepb.CacheVolumeSettings{Commit: buildkitepb.CacheVolumeSettings_CACHE_VOLUME_COMMIT_NEVER}
+			}
+			assert.Equal(t, "queue-1", fake.updateRequest.GetQueueId())
+			assert.True(t, proto.Equal(want, fake.updateRequest.GetSettings()), "settings = %v, want %v", fake.updateRequest.GetSettings(), want)
+		})
+	}
+
+	t.Run("empty flag requires explicit clear", func(t *testing.T) {
+		fake := installFakeClient(t)
+		_, err := runBuildkiteCommand(t, "queue", "update", "queue-1", "--protected_environment_variables", "")
+		assert.ErrorContains(t, err, "use --no_protected_environment_variables")
+		assert.Nil(t, fake.updateRequest)
+	})
 }
 
 func testOpenTelemetrySettings() *buildkitepb.OpenTelemetrySettings {
