@@ -172,7 +172,7 @@ func NewCreateCmd() *cobra.Command {
 		}
 
 		if *tokenFile != "" {
-			if err := writeTokenToFile(*tokenFile, resp.BearerToken); err != nil {
+			if err := WriteTokenToFile(*tokenFile, resp.BearerToken); err != nil {
 				return fnerrors.InvocationError("token", "failed to write token to file: %w", err)
 			}
 			fmt.Fprintf(console.Stdout(ctx), "Token written to %s\n", *tokenFile)
@@ -388,7 +388,7 @@ func printTokenJSON(ctx context.Context, bearerToken string) error {
 	return nil
 }
 
-func writeTokenToFile(path string, bearerToken string) error {
+func WriteTokenToFile(path string, bearerToken string) error {
 	tokenData := map[string]string{
 		"bearer_token": bearerToken,
 	}
