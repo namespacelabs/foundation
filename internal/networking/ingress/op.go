@@ -13,6 +13,7 @@ import (
 	netv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes"
 	"namespacelabs.dev/foundation/framework/kubernetes/kubedef"
 	"namespacelabs.dev/foundation/framework/kubernetes/kubeobj"
 	"namespacelabs.dev/foundation/framework/networking/dns"
@@ -107,31 +108,52 @@ func waitAndMap(ctx context.Context, cluster kubedef.KubeCluster, op *kubedef.Op
 	cli := cluster.PreparedClient().Clientset
 
 	return client.PollImmediateWithContext(ctx, 500*time.Millisecond, 1*time.Minute, func(ctx context.Context) (bool, error) {
-		// If the ingress declares there's a load balancer service that backs itself, then look
-		// for the LB address instead of waiting for the ingress to be mapped.
-		if op.IngressService != nil {
-			svc, err := cli.CoreV1().Services(op.IngressService.Namespace).Get(ctx, op.IngressService.ServiceName, metav1.GetOptions{})
-			if err != nil {
-				return false, err
-			}
-
-			if svc.Spec.Type == corev1.ServiceTypeLoadBalancer {
-				done, err := checkMap(ctx, svc.Status.LoadBalancer, op.Fdqn)
-				if err != nil {
-					return false, err
-				} else if done {
-					return true, nil
-				}
-			}
-		}
-
-		ingress, err := cli.NetworkingV1().Ingresses(op.IngressNs).Get(ctx, op.IngressName, metav1.GetOptions{})
+		lb, err := resolveLoadBalancerStatus(ctx, cli, op)
 		if err != nil {
 			return false, err
 		}
 
-		return checkMap(ctx, asCoreLBStatus(ingress.Status.LoadBalancer), op.Fdqn)
+		return checkMap(ctx, lb, op.Fdqn)
 	})
+}
+
+func resolveLoadBalancerStatus(ctx context.Context, cli kubernetes.Interface, op *kubedef.OpMapAddress) (corev1.LoadBalancerStatus, error) {
+	// If the ingress declares there's a load balancer service that backs itself, then look
+	// for the LB address instead of waiting for the ingress to be mapped.
+	if op.IngressService != nil {
+		svc, err := cli.CoreV1().Services(op.IngressService.Namespace).Get(ctx, op.IngressService.ServiceName, metav1.GetOptions{})
+		if err != nil {
+			return corev1.LoadBalancerStatus{}, err
+		}
+
+		if op.IngressNs == "" || op.IngressName == "" {
+			if svc.Spec.Type != corev1.ServiceTypeLoadBalancer {
+				return corev1.LoadBalancerStatus{}, fnerrors.BadInputError("external ingress service %s/%s has type %q, expected %q",
+					op.IngressService.Namespace, op.IngressService.ServiceName, svc.Spec.Type, corev1.ServiceTypeLoadBalancer)
+			}
+			return svc.Status.LoadBalancer, nil
+		}
+
+		if svc.Spec.Type == corev1.ServiceTypeLoadBalancer && hasLoadBalancerAddress(svc.Status.LoadBalancer) {
+			return svc.Status.LoadBalancer, nil
+		}
+	}
+
+	ingress, err := cli.NetworkingV1().Ingresses(op.IngressNs).Get(ctx, op.IngressName, metav1.GetOptions{})
+	if err != nil {
+		return corev1.LoadBalancerStatus{}, err
+	}
+
+	return asCoreLBStatus(ingress.Status.LoadBalancer), nil
+}
+
+func hasLoadBalancerAddress(lb corev1.LoadBalancerStatus) bool {
+	for _, endpoint := range lb.Ingress {
+		if endpoint.IP != "" || endpoint.Hostname != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func asCoreLBStatus(lb netv1.IngressLoadBalancerStatus) corev1.LoadBalancerStatus {

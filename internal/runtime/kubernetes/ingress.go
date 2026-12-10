@@ -57,7 +57,8 @@ func planIngress(ctx context.Context, ingressPlanner kubedef.IngressClass, r Bou
 	// resources, so they need the same readiness ordering as persistent
 	// environments. Ephemeral nscloud clusters use provider-managed ingress and
 	// intentionally have no in-cluster controller to wait for.
-	if len(state.Definitions) > 0 && !r.skipIngressControllerWait {
+	svc := ingressPlanner.Service()
+	if len(state.Definitions) > 0 && !r.skipIngressControllerWait && svc != nil && svc.InClusterController != nil {
 		var d defs.DefList
 
 		d.AddExt("Ensure Ingress Controller", &kubedef.OpEnsureIngressController{

@@ -10,6 +10,7 @@ import (
 	"golang.org/x/exp/slices"
 	"namespacelabs.dev/foundation/framework/kubernetes/kubedef"
 	"namespacelabs.dev/foundation/internal/fnerrors"
+	"namespacelabs.dev/foundation/internal/providers/nscloud/nsingress"
 	"namespacelabs.dev/foundation/internal/runtime/kubernetes/client"
 )
 
@@ -28,7 +29,10 @@ func Class(name string) (kubedef.IngressClass, error) {
 }
 
 func FromConfig(config client.Prepared) (kubedef.IngressClass, error) {
-	requestedClass := config.HostEnv.IngressClass
+	requestedClass := ""
+	if config.HostEnv != nil {
+		requestedClass = config.HostEnv.IngressClass
+	}
 	if requestedClass == "" {
 		requestedClass = "nsingress-nginx"
 	}
@@ -40,6 +44,16 @@ func FromConfig(config client.Prepared) (kubedef.IngressClass, error) {
 
 	if !slices.Contains(acceptedClasses, requestedClass) {
 		return nil, fnerrors.BadInputError("ingress class %q is not supported by this cluster type (support: %s)", requestedClass, strings.Join(acceptedClasses, ", "))
+	}
+
+	if ext := config.ExternalIngress; ext != nil {
+		if strings.TrimSpace(ext.ServiceNamespace) == "" || strings.TrimSpace(ext.ServiceName) == "" {
+			return nil, fnerrors.BadInputError("external ingress requires both service_namespace and service_name")
+		}
+		if requestedClass != "nginx" && requestedClass != "nsingress-nginx" {
+			return nil, fnerrors.BadInputError("external ingress is incompatible with ingress class %q", requestedClass)
+		}
+		return nsingress.ExternalIngressClass(ext.ServiceNamespace, ext.ServiceName), nil
 	}
 
 	return Class(requestedClass)
