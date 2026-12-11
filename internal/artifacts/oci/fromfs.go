@@ -5,13 +5,16 @@
 package oci
 
 import (
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/partial"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/klauspost/compress/zstd"
@@ -35,6 +38,7 @@ func LayerFromFS(ctx context.Context, vfs fs.FS) (Layer, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer f.Close()
 
 	fmt.Fprintf(console.Debug(ctx), "oci.make-layer: staging=%q\n", f.Name())
 
@@ -42,18 +46,53 @@ func LayerFromFS(ctx context.Context, vfs fs.FS) (Layer, error) {
 		return os.Remove(f.Name())
 	})
 
-	if err := maketarfs.TarFS(ctx, f, vfs, nil, nil); err != nil {
+	// Hash both streams while staging so later reads need neither recompression nor a layer-sized buffer.
+	compressedHash, uncompressedHash := sha256.New(), sha256.New()
+	compressed, err := gzip.NewWriterLevel(io.MultiWriter(f, compressedHash), gzip.BestSpeed)
+	if err != nil {
+		return nil, err
+	}
+	if err := maketarfs.TarFS(ctx, io.MultiWriter(compressed, uncompressedHash), vfs, nil, nil); err != nil {
+		return nil, err
+	}
+	if err := compressed.Close(); err != nil {
 		return nil, err
 	}
 
+	stat, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
 	if err := f.Close(); err != nil {
 		return nil, err
 	}
 
-	return tarball.LayerFromOpener(func() (io.ReadCloser, error) {
-		return os.Open(f.Name())
-	}, tarball.WithCompressedCaching)
+	return partial.CompressedToLayer(&stagedLayer{
+		path: f.Name(),
+		desc: v1.Descriptor{
+			Digest:    v1.Hash{Algorithm: "sha256", Hex: fmt.Sprintf("%x", compressedHash.Sum(nil))},
+			Size:      stat.Size(),
+			MediaType: types.DockerLayer,
+		},
+		diffID: v1.Hash{Algorithm: "sha256", Hex: fmt.Sprintf("%x", uncompressedHash.Sum(nil))},
+	})
 }
+
+type stagedLayer struct {
+	path   string
+	desc   v1.Descriptor
+	diffID v1.Hash
+}
+
+func (l *stagedLayer) Compressed() (io.ReadCloser, error) { return os.Open(l.path) }
+
+func (l *stagedLayer) Digest() (v1.Hash, error) { return l.desc.Digest, nil }
+
+func (l *stagedLayer) DiffID() (v1.Hash, error) { return l.diffID, nil }
+
+func (l *stagedLayer) Size() (int64, error) { return l.desc.Size, nil }
+
+func (l *stagedLayer) MediaType() (types.MediaType, error) { return l.desc.MediaType, nil }
 
 func LayerFromFile(description string, vfs fs.FS, path string) NamedLayer {
 	return MakeNamedLayer(description, &loadLayer{vfs: vfs, path: path})
