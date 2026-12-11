@@ -9,6 +9,8 @@ jobs:
     runs-on: namespace-profile-foundation-releaser
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     env:
       TIGRIS_ASSETS_BUCKET: nsl-public-assets
       TIGRIS_ENDPOINT: https://t3.storage.dev
@@ -31,6 +33,11 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GORELEASER_GITHUB_TOKEN }}
+
+      - name: Attest release artifacts
+        uses: actions/attest@v4
+        with:
+          subject-checksums: dist/checksums.txt
 
       - name: Publish release artifacts to Tigris
         run: go run ./tools/release-tigris release --bucket "$TIGRIS_ASSETS_BUCKET" --endpoint "$TIGRIS_ENDPOINT" --dist-dir dist --tag "$GITHUB_REF_NAME"

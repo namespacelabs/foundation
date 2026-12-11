@@ -41,6 +41,26 @@ NOTE: if you are running `goreleaser` inside a nix shell on macOS, you'll need t
 CC=/usr/bin/gcc goreleaser release --clean --snapshot
 ```
 
+### Verifying release artifacts
+
+Releases built by the GitHub Actions release workflow include signed build-provenance
+attestations for all `ns` and `nsc` archives listed in `checksums.txt`. Local GoReleaser
+runs do not create attestations, and releases published before this workflow change
+are not covered.
+
+After downloading an archive, verify it with the GitHub CLI before extracting or running it:
+
+```bash
+gh attestation verify "nsc_<version>_linux_amd64.tar.gz" \
+  --repo namespacelabs/foundation \
+  --signer-workflow namespacelabs/foundation/.github/workflows/release.yaml
+```
+
+Replace the filename with the archive for your version and platform. Verification checks
+the downloaded archive's digest against signed provenance from the release workflow;
+it also works for identical archives downloaded from `get.namespace.so`.
+Attestations do not make releases immutable or remove the need to select a trusted version.
+
 ### MacOS Notarization
 
 Note: currently the notarization is not required. Namespace binaries are downloaded by Homebrew and
