@@ -279,3 +279,8 @@ func (f *fakeEgressPolicyClient) ListEgressPolicies(context.Context, *connect.Re
 	f.t.Fatal("unexpected ListEgressPolicies call")
 	return nil, nil
 }
+
+func (f *fakeEgressPolicyClient) DeleteEgressPolicy(context.Context, *connect.Request[networkv1beta.DeleteEgressPolicyRequest]) (*connect.Response[networkv1beta.DeleteEgressPolicyResponse], error) {
+	f.t.Fatal("unexpected DeleteEgressPolicy call")
+	return nil, nil
+}

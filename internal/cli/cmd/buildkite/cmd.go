@@ -127,6 +127,8 @@ func newQueuesUpdateCmd() *cobra.Command {
 		Example: `  nsc buildkite queue update <queue-id> --egress_policy restricted
   nsc buildkite queue update <queue-id> --cache_volume_commit NEVER
   nsc buildkite queue update <queue-id> --reset_cache_volume_commit
+  nsc buildkite queue update <queue-id> --protected_environment_variables 'BASH_ENV,GIT_CONFIG_*'
+  nsc buildkite queue update <queue-id> --no_protected_environment_variables
   nsc buildkite queue update <queue-id> --spec_file spec.json -o json`,
 		Args: cobra.ExactArgs(1),
 	}
@@ -138,6 +140,8 @@ func newQueuesUpdateCmd() *cobra.Command {
 	resetCacheVolumeCommit := cmd.Flags().Bool("reset_cache_volume_commit", false, "Remove the cache volume commit override from this queue.")
 	egressPolicy := cmd.Flags().String("egress_policy", "", "Workspace egress policy tag to apply to jobs running for this queue.")
 	removeEgressPolicy := cmd.Flags().Bool("remove_egress_policy", false, "Remove the workspace egress policy tag from this queue.")
+	protectedEnvironmentVariables := cmd.Flags().StringSlice("protected_environment_variables", nil, "Replace the environment variable names or trailing-* prefixes protected from job overrides (comma-separated, repeatable).")
+	noProtectedEnvironmentVariables := cmd.Flags().Bool("no_protected_environment_variables", false, "Remove queue-level environment variable protection.")
 	reset := cmd.Flags().Bool("reset", false, "Reset all queue settings.")
 	cmd.MarkFlagsMutuallyExclusive("reset", "workload_permissions")
 	cmd.MarkFlagsMutuallyExclusive("reset", "reset_permissions")
@@ -145,9 +149,12 @@ func newQueuesUpdateCmd() *cobra.Command {
 	cmd.MarkFlagsMutuallyExclusive("reset", "reset_cache_volume_commit")
 	cmd.MarkFlagsMutuallyExclusive("reset", "egress_policy")
 	cmd.MarkFlagsMutuallyExclusive("reset", "remove_egress_policy")
+	cmd.MarkFlagsMutuallyExclusive("reset", "protected_environment_variables")
+	cmd.MarkFlagsMutuallyExclusive("reset", "no_protected_environment_variables")
 	cmd.MarkFlagsMutuallyExclusive("workload_permissions", "reset_permissions")
 	cmd.MarkFlagsMutuallyExclusive("cache_volume_commit", "reset_cache_volume_commit")
 	cmd.MarkFlagsMutuallyExclusive("egress_policy", "remove_egress_policy")
+	cmd.MarkFlagsMutuallyExclusive("protected_environment_variables", "no_protected_environment_variables")
 	output := cmd.Flags().StringP("output", "o", "plain", "One of plain or json.")
 
 	return fncobra.Cmd(cmd).DoWithArgs(func(ctx context.Context, args []string) error {
@@ -197,8 +204,12 @@ func newQueuesUpdateCmd() *cobra.Command {
 		if egressPolicyChanged && *egressPolicy == "" {
 			return fnerrors.BadInputError("--egress_policy must not be empty; use --remove_egress_policy to remove it")
 		}
-		if !*reset && permissions == nil && cacheVolumeSettings == nil && !*resetCacheVolumeCommit && !egressPolicyChanged && !*removeEgressPolicy {
-			return fnerrors.BadInputError("--workload_permissions, --reset_permissions, --cache_volume_commit, --reset_cache_volume_commit, --egress_policy, --remove_egress_policy, or --reset is required")
+		protectedEnvironmentVariablesChanged := cmd.Flags().Changed("protected_environment_variables")
+		if protectedEnvironmentVariablesChanged && len(*protectedEnvironmentVariables) == 0 {
+			return fnerrors.BadInputError("--protected_environment_variables must not be empty; use --no_protected_environment_variables to remove queue-level protection")
+		}
+		if !*reset && permissions == nil && cacheVolumeSettings == nil && !*resetCacheVolumeCommit && !egressPolicyChanged && !*removeEgressPolicy && !protectedEnvironmentVariablesChanged && !*noProtectedEnvironmentVariables {
+			return fnerrors.BadInputError("--workload_permissions, --reset_permissions, --cache_volume_commit, --reset_cache_volume_commit, --egress_policy, --remove_egress_policy, --protected_environment_variables, --no_protected_environment_variables, or --reset is required")
 		}
 		client, err := newQueueServiceClient(ctx)
 		if err != nil {
@@ -228,6 +239,11 @@ func newQueuesUpdateCmd() *cobra.Command {
 				settings.EgressPolicyTag = *egressPolicy
 			} else if *removeEgressPolicy {
 				settings.EgressPolicyTag = ""
+			}
+			if protectedEnvironmentVariablesChanged {
+				settings.ProtectedEnvironmentVariables = *protectedEnvironmentVariables
+			} else if *noProtectedEnvironmentVariables {
+				settings.ProtectedEnvironmentVariables = nil
 			}
 		}
 		resp, err := client.UpdateQueue(ctx, connect.NewRequest(&buildkitepb.UpdateQueueRequest{QueueId: args[0], Settings: settings}))
@@ -346,6 +362,10 @@ func printQueueDetails(ctx context.Context, header string, queue *buildkitepb.Bu
 
 	if cacheCommit := settings.GetCacheVolumeSettings().GetCommit(); cacheCommit != buildkitepb.CacheVolumeSettings_CACHE_VOLUME_COMMIT_UNSPECIFIED {
 		fmt.Fprintf(stdout, "\nCache Volume Commit: %s\n", strings.TrimPrefix(cacheCommit.String(), "CACHE_VOLUME_COMMIT_"))
+	}
+
+	if protected := settings.GetProtectedEnvironmentVariables(); len(protected) > 0 {
+		fmt.Fprintf(stdout, "\nProtected Environment Variables: %s\n", strings.Join(protected, ", "))
 	}
 
 	if otel := settings.GetOpenTelemetrySettings(); otel != nil && proto.Size(otel) > 0 {
