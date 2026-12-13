@@ -178,6 +178,8 @@ do_install() {
   fi
 
   echo "Installation complete"
+  echo
+  echo "Next: run \`${tool_name} login\` to sign in. New to Namespace? See https://namespace.so/docs"
 }
 
 do_install "$@"

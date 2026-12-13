@@ -40,6 +40,7 @@ func WelcomeMessage(firstRun bool, cmd string) string {
 		return `Thank you for trying Namespace!
 
 Get started at https://cloud.namespace.so/
+Building a platform for your customers? Start at https://platform.namespace.so/signin
 `
 	}
 
