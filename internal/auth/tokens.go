@@ -26,7 +26,9 @@ import (
 	"namespacelabs.dev/foundation/internal/providers/nscloud/metadata"
 	"namespacelabs.dev/foundation/internal/runtime/rtypes"
 	"namespacelabs.dev/foundation/internal/workspace/dirs"
+	"namespacelabs.dev/integrations/api"
 	"namespacelabs.dev/integrations/auth"
+	"namespacelabs.dev/integrations/auth/workloadidentity"
 )
 
 const (
@@ -66,13 +68,20 @@ type Token struct {
 
 	StoredToken
 
-	revokable bool // Set for revocable tokens that are validated server-side
+	revokable      bool // Set for revocable tokens that are validated server-side
+	workloadSource *workloadidentity.TokenSource
+}
+
+var _ api.RequestAuthenticator = (*Token)(nil)
+
+func NewWorkloadToken(src *workloadidentity.TokenSource) *Token {
+	return &Token{workloadSource: src}
 }
 
 func (t *Token) IsSessionToken() bool { return t.SessionToken != "" }
 
 func (t *Token) ExpiresAt(ctx context.Context) (time.Time, bool, error) {
-	if t.revokable {
+	if t.revokable || t.workloadSource != nil {
 		return time.Time{}, false, nil
 	}
 
@@ -85,6 +94,15 @@ func (t *Token) ExpiresAt(ctx context.Context) (time.Time, bool, error) {
 }
 
 func (t *Token) Claims(ctx context.Context) (*auth.TokenClaims, error) {
+	if t.workloadSource != nil {
+		tok, err := t.workloadSource.IssueToken(ctx, 0, false)
+		if err != nil {
+			return nil, err
+		}
+
+		return extractClaims(tok)
+	}
+
 	if t.SessionToken != "" {
 		return extractClaims(t.SessionToken)
 	}
@@ -126,7 +144,26 @@ func extractClaims(token string) (*auth.TokenClaims, error) {
 	return claims, nil
 }
 
+func (t *Token) AuthenticateRequest(ctx context.Context, minDur time.Duration, force bool, binding api.RequestAuthBinding) (api.RequestAuthHeaders, error) {
+	if t.workloadSource != nil {
+		return t.workloadSource.AuthenticateRequest(ctx, minDur, force, binding)
+	}
+
+	tok, err := t.IssueToken(ctx, minDur, force)
+	if err != nil {
+		return api.RequestAuthHeaders{}, err
+	}
+
+	return api.RequestAuthHeaders{
+		Authorization: "Bearer " + tok,
+	}, nil
+}
+
 func (t *Token) IssueToken(ctx context.Context, minDur time.Duration, skipCache bool) (string, error) {
+	if t.workloadSource != nil {
+		return t.workloadSource.IssueToken(ctx, minDur, skipCache)
+	}
+
 	// Revocable tokens are validated server-side, just return them
 	if t.revokable {
 		fmt.Fprintf(console.Debug(ctx), "Re-using revocable token (server-side validation)...\n")
@@ -471,6 +508,85 @@ func FetchTokenFromSpec(ctx context.Context, issue IssueShortTermFunc, spec stri
 	}
 
 	return &Token{StoredToken: StoredToken{TenantToken: t}, ReIssue: issue}, nil
+}
+
+var workloadTokenSourceCache = struct {
+	mu      sync.Mutex
+	sources map[string]*workloadidentity.TokenSource
+}{sources: map[string]*workloadidentity.TokenSource{}}
+
+func LoadWorkloadToken(ctx context.Context, specifiedTokenPath string) (*Token, bool, error) {
+	metadataPath, err := resolveWorkloadMetadataPath(specifiedTokenPath)
+	if err != nil {
+		return nil, false, err
+	}
+
+	md, err := workloadidentity.ReadMetadataFile(metadataPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, false, nil
+		}
+
+		return nil, false, fmt.Errorf("read instance metadata %s: %w", metadataPath, err)
+	}
+
+	switch md.WorkloadAuthMode {
+	case "", workloadidentity.WorkloadAuthModeStatic:
+		return nil, false, nil
+	case workloadidentity.WorkloadAuthModeDPoP:
+		endpoint := strings.TrimSpace(os.Getenv(workloadidentity.EndpointEnvVar))
+		if endpoint == "" {
+			endpoint = md.HostControlEndpoint
+		}
+		if endpoint == "" {
+			endpoint, err = workloadidentity.DiscoverEndpointWithOptions(ctx, workloadidentity.DiscoverOptions{
+				MetadataPath: metadataPath,
+			})
+			if err != nil {
+				return nil, false, fmt.Errorf("discover workload identity endpoint: %w", err)
+			}
+		}
+
+		src, err := cachedWorkloadTokenSource(endpoint)
+		if err != nil {
+			return nil, false, err
+		}
+
+		fmt.Fprintf(console.Debug(ctx), "Using workload identity DPoP endpoint %q.\n", endpoint)
+		return NewWorkloadToken(src), true, nil
+	default:
+		return nil, false, fmt.Errorf("unsupported workload_auth_mode %q", md.WorkloadAuthMode)
+	}
+}
+
+func resolveWorkloadMetadataPath(specifiedTokenPath string) (string, error) {
+	if envMetadata := strings.TrimSpace(os.Getenv(workloadidentity.MetadataFileEnvVar)); envMetadata != "" {
+		return envMetadata, nil
+	}
+
+	if specifiedTokenPath != "" {
+		return filepath.Join(filepath.Dir(specifiedTokenPath), "metadata.json"), nil
+	}
+
+	return metadata.MetadataFile()
+}
+
+func cachedWorkloadTokenSource(endpoint string) (*workloadidentity.TokenSource, error) {
+	workloadTokenSourceCache.mu.Lock()
+	defer workloadTokenSourceCache.mu.Unlock()
+
+	if src, ok := workloadTokenSourceCache.sources[endpoint]; ok {
+		return src, nil
+	}
+
+	client, err := workloadidentity.DialEndpoint(context.Background(), endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("dial workload identity endpoint %s: %w", endpoint, err)
+	}
+
+	src := client.TokenSource(workloadidentity.DefaultAudience)
+	workloadTokenSourceCache.sources[endpoint] = src
+	return src, nil
 }
 
 func runTokenBinary(ctx context.Context, io rtypes.IO, input []byte, command string, args ...string) (ResolvedTenantToken, error) {

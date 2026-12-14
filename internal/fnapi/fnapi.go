@@ -177,8 +177,6 @@ func (c Call[RequestT]) Do(ctx context.Context, request RequestT, resolveEndpoin
 		}
 
 		resolvedToken = tok
-
-		headers.Add("Authorization", "Bearer "+tok.BearerToken)
 	}
 
 	AddJsonNamespaceHeaders(ctx, headers)
@@ -214,6 +212,14 @@ func (c Call[RequestT]) Do(ctx context.Context, request RequestT, resolveEndpoin
 
 		for k, v := range headers {
 			httpReq.Header[k] = append(httpReq.Header[k], v...)
+		}
+
+		if resolvedToken.TokenSource != nil {
+			if err := setRPCRequestAuth(ctx, httpReq.Header, c.Method, resolvedToken.TokenSource, 15*time.Minute); err != nil {
+				return err
+			}
+		} else if resolvedToken.BearerToken != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+resolvedToken.BearerToken)
 		}
 
 		client := &http.Client{

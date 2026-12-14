@@ -7,6 +7,7 @@ package fnapi
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -14,58 +15,70 @@ import (
 	"namespacelabs.dev/integrations/proto/namespace/cloud/github/v1beta/githubv1betaconnect"
 )
 
-type authInterceptor struct {
-	tokenSource api.TokenSource
-}
+type namespaceHeadersInterceptor struct{}
 
-func newAuthInterceptor(tokenSource api.TokenSource) connect.Interceptor {
-	return authInterceptor{tokenSource: tokenSource}
-}
-
-func (a authInterceptor) setHeaders(ctx context.Context, headers http.Header) error {
-	token, err := a.tokenSource.IssueToken(ctx, 15*time.Minute, false)
+func setRPCRequestAuth(ctx context.Context, header http.Header, procedure string, src api.TokenSource, minDuration time.Duration) error {
+	if !strings.HasPrefix(procedure, "/") {
+		procedure = "/" + procedure
+	}
+	// ConnectRPC endpoints verify DPoP through gRPC-style procedure bindings ("GRPC" + "/service/Method").
+	hdrs, err := api.AuthenticateRequest(ctx, src, minDuration, false, api.RequestAuthBinding{
+		Method: "GRPC",
+		Target: procedure,
+	})
 	if err != nil {
 		return err
 	}
-
-	AddNamespaceHeaders(headers)
-	headers.Set("Authorization", "Bearer "+token)
+	hdrs.ApplyToHTTPHeader(header)
 	return nil
 }
 
-func (a authInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
-	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-		if err := a.setHeaders(ctx, req.Header()); err != nil {
-			return nil, err
-		}
+type rpcAuthRoundTripper struct {
+	src         api.TokenSource
+	minDuration time.Duration
+	base        http.RoundTripper
+}
 
+func (rt rpcAuthRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	cloned := req.Clone(req.Context())
+	if err := setRPCRequestAuth(req.Context(), cloned.Header, req.URL.Path, rt.src, rt.minDuration); err != nil {
+		return nil, err
+	}
+	return rt.base.RoundTrip(cloned)
+}
+
+func newAuthenticatedHTTPClient(tokenSource api.TokenSource) *http.Client {
+	return &http.Client{
+		Transport: rpcAuthRoundTripper{
+			src:         tokenSource,
+			minDuration: 15 * time.Minute,
+			base:        http.DefaultTransport,
+		},
+	}
+}
+
+func newNamespaceHeadersInterceptor() connect.Interceptor {
+	return namespaceHeadersInterceptor{}
+}
+
+func (namespaceHeadersInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
+	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+		AddNamespaceHeaders(req.Header())
 		return next(ctx, req)
 	}
 }
 
-func (a authInterceptor) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
+func (namespaceHeadersInterceptor) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
 	return func(ctx context.Context, spec connect.Spec) connect.StreamingClientConn {
 		conn := next(ctx, spec)
-		if err := a.setHeaders(ctx, conn.RequestHeader()); err != nil {
-			// StreamingClientFunc cannot fail, so surface the error on the stream's first use.
-			return failedStreamingClientConn{StreamingClientConn: conn, err: err}
-		}
-
+		AddNamespaceHeaders(conn.RequestHeader())
 		return conn
 	}
 }
 
-func (a authInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
+func (namespaceHeadersInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
 	return next
 }
-
-type failedStreamingClientConn struct {
-	connect.StreamingClientConn
-	err error
-}
-
-func (c failedStreamingClientConn) Send(any) error    { return c.err }
-func (c failedStreamingClientConn) Receive(any) error { return c.err }
 
 func NewProfileServiceClient(ctx context.Context) (githubv1betaconnect.ProfileServiceClient, error) {
 	tok, err := FetchToken(ctx)
@@ -74,9 +87,9 @@ func NewProfileServiceClient(ctx context.Context) (githubv1betaconnect.ProfileSe
 	}
 
 	client := githubv1betaconnect.NewProfileServiceClient(
-		http.DefaultClient,
+		newAuthenticatedHTTPClient(tok),
 		GlobalEndpoint(),
-		connect.WithInterceptors(newAuthInterceptor(tok)),
+		connect.WithInterceptors(newNamespaceHeadersInterceptor()),
 	)
 
 	return client, nil
@@ -89,9 +102,9 @@ func NewJobsServiceClient(ctx context.Context) (githubv1betaconnect.JobsServiceC
 	}
 
 	client := githubv1betaconnect.NewJobsServiceClient(
-		http.DefaultClient,
+		newAuthenticatedHTTPClient(tok),
 		GlobalEndpoint(),
-		connect.WithInterceptors(newAuthInterceptor(tok)),
+		connect.WithInterceptors(newNamespaceHeadersInterceptor()),
 	)
 
 	return client, nil
@@ -104,9 +117,9 @@ func NewImageServiceClient(ctx context.Context) (githubv1betaconnect.ImageServic
 	}
 
 	client := githubv1betaconnect.NewImageServiceClient(
-		http.DefaultClient,
+		newAuthenticatedHTTPClient(tok),
 		GlobalEndpoint(),
-		connect.WithInterceptors(newAuthInterceptor(tok)),
+		connect.WithInterceptors(newNamespaceHeadersInterceptor()),
 	)
 
 	return client, nil

@@ -6,7 +6,6 @@ package fnapi
 
 import (
 	"context"
-	"net/http"
 
 	"connectrpc.com/connect"
 	"namespacelabs.dev/integrations/api"
@@ -24,8 +23,8 @@ func NewGradleCacheServiceClient(ctx context.Context) (gradlev1betaconnect.Gradl
 
 func NewGradleCacheServiceClientWithToken(tok api.TokenSource) gradlev1betaconnect.GradleCacheServiceClient {
 	return gradlev1betaconnect.NewGradleCacheServiceClient(
-		http.DefaultClient,
+		newAuthenticatedHTTPClient(tok),
 		GlobalEndpoint(),
-		connect.WithInterceptors(newAuthInterceptor(tok)),
+		connect.WithInterceptors(newNamespaceHeadersInterceptor()),
 	)
 }

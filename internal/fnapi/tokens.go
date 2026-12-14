@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"time"
 
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -15,6 +16,7 @@ import (
 	"namespacelabs.dev/foundation/internal/files"
 	"namespacelabs.dev/foundation/internal/fnerrors"
 	"namespacelabs.dev/foundation/std/tasks"
+	"namespacelabs.dev/integrations/api"
 	"namespacelabs.dev/integrations/api/iam"
 	"namespacelabs.dev/integrations/auth"
 	"namespacelabs.dev/integrations/auth/aws"
@@ -35,6 +37,8 @@ type ResolvedToken struct {
 	BearerToken string
 
 	PreferredRegion string
+
+	TokenSource api.TokenSource
 }
 
 type ImpersonationSpec struct {
@@ -87,7 +91,16 @@ func FetchToken(ctx context.Context) (*localauth.Token, error) {
 				return localauth.FetchTokenFromSpec(ctx, IssueTenantTokenFromSession, spec)
 			}
 
-			if specified := os.Getenv("NSC_TOKEN_FILE"); specified != "" {
+			specified := strings.TrimSpace(os.Getenv("NSC_TOKEN_FILE"))
+			workloadTok, ok, err := localauth.LoadWorkloadToken(ctx, specified)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				return workloadTok, nil
+			}
+
+			if specified != "" {
 				return localauth.LoadTokenFromPath(ctx, IssueTenantTokenFromSession, specified, time.Now())
 			}
 
@@ -162,7 +175,11 @@ func IssueBearerTokenFromToken(ctx context.Context, tok Token) (ResolvedToken, e
 		return ResolvedToken{}, err
 	}
 
-	return ResolvedToken{BearerToken: bt, PreferredRegion: reg}, nil
+	return ResolvedToken{
+		BearerToken:     bt,
+		PreferredRegion: reg,
+		TokenSource:     tok,
+	}, nil
 }
 
 func IssueToken(ctx context.Context, minDur time.Duration) (string, error) {
