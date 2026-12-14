@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/spf13/cobra"
+	"google.golang.org/protobuf/encoding/protojson"
 	"namespacelabs.dev/foundation/internal/cli/fncobra"
 	"namespacelabs.dev/foundation/internal/console"
 	"namespacelabs.dev/foundation/internal/console/colors"
@@ -23,6 +24,7 @@ import (
 	"namespacelabs.dev/foundation/internal/providers/nscloud/endpoint"
 	"namespacelabs.dev/foundation/std/tasks"
 	"namespacelabs.dev/go-ids"
+	computev1beta "namespacelabs.dev/integrations/proto/namespace/cloud/compute/v1beta"
 )
 
 func NewRunCmd() *cobra.Command {
@@ -96,6 +98,10 @@ func NewRunCmd() *cobra.Command {
 
 			if run.Flags().Changed("documented_purpose") {
 				return fnerrors.Newf("--documented_purpose can only be set when creating an environment (i.e. it can't be set when --on is specified)")
+			}
+
+			if *user != "" {
+				return fnerrors.Newf("--user can only be set when creating an environment (i.e. it can't be set when --on is specified)")
 			}
 		}
 
@@ -389,20 +395,95 @@ func CreateContainerInstance(ctx context.Context, machineType string, duration, 
 		return nil, err
 	}
 
+	pubContainer, err := toPublicContainerRequest(opts)
+	if err != nil {
+		return nil, err
+	}
+
 	return tasks.Return(ctx, tasks.Action("nscloud.start-containers").HumanReadable("Starting containers"),
 		func(ctx context.Context) (*CreateContainerResult, error) {
-			var response api.StartContainersResponse
-			if err := api.Methods.StartContainers.Do(ctx, api.StartContainersRequest{
-				Id:        target,
-				Container: []*api.ContainerRequest{container},
-			}, api.MaybeEndpoint(res.Cluster.ApiEndpoint), fnapi.DecodeJSONResponse(&response)); err != nil {
+			containers, err := api.StartContainers(ctx, target, res.Cluster.ApiEndpoint, []*computev1beta.ContainerRequest{pubContainer})
+			if err != nil {
 				return nil, err
 			}
 
 			return &CreateContainerResult{
-				LegacyContainer: response.Container,
+				LegacyContainer: containers,
 			}, nil
 		})
+}
+
+func toPublicContainerRequest(opts CreateContainerOpts) (*computev1beta.ContainerRequest, error) {
+	if opts.User != "" {
+		return nil, fnerrors.Newf("--user is not supported when starting containers on an existing instance")
+	}
+
+	ctr := &computev1beta.ContainerRequest{
+		Name:         opts.Name,
+		ImageRef:     opts.Image,
+		Args:         opts.Args,
+		Environment:  opts.Env,
+		WorkloadType: computev1beta.ContainerRequest_JOB,
+	}
+
+	if opts.EnableDocker {
+		ctr.DockerSockPath = "/var/run/docker.sock"
+	}
+
+	if opts.ForwardNscState {
+		ctr.NscStatePath = "/var/run/nsc"
+	}
+
+	if opts.ExposeNscBins {
+		ctr.NscBinsPath = "/nsc/bin"
+	}
+
+	switch strings.ToLower(opts.Network) {
+	case "":
+	case "bridge", "bridged":
+		ctr.Network = computev1beta.ContainerRequest_BRIDGE
+	case "host", "use_host_network":
+		ctr.Network = computev1beta.ContainerRequest_HOST
+	default:
+		return nil, fnerrors.Newf("unsupported network %q", opts.Network)
+	}
+
+	for _, port := range opts.ExportedPorts {
+		var rules []*computev1beta.HttpMatchRule
+		for _, r := range port.HttpIngressRules {
+			rule := &computev1beta.HttpMatchRule{
+				DoesNotRequireAuth: r.DoesNotRequireAuth,
+			}
+			if r.Match != nil {
+				rule.Match = &computev1beta.HttpMatchRule_HttpMatch{
+					Method: r.Match.Method,
+					Path:   r.Match.Path,
+				}
+			}
+			rules = append(rules, rule)
+		}
+
+		ctr.ExportPorts = append(ctr.ExportPorts, &computev1beta.ContainerPort{
+			Proto:         computev1beta.ContainerPort_HTTP,
+			ContainerPort: port.ContainerPort,
+			HttpMatchRule: rules,
+		})
+	}
+
+	if len(opts.Experimental) > 0 {
+		raw, err := json.Marshal(opts.Experimental)
+		if err != nil {
+			return nil, fnerrors.Newf("failed to marshal experimental container settings: %w", err)
+		}
+
+		exp := &computev1beta.ContainerRequest_ExperimentalFeatures{}
+		if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(raw, exp); err != nil {
+			return nil, fnerrors.Newf("failed to decode experimental container settings: %w", err)
+		}
+		ctr.Experimental = exp
+	}
+
+	return ctr, nil
 }
 
 func parseRule(spec string) (*api.ContainerPort_HttpMatchRule, error) {
