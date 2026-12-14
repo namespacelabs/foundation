@@ -6,7 +6,6 @@ package fnapi
 
 import (
 	"context"
-	"net/http"
 
 	"connectrpc.com/connect"
 	"namespacelabs.dev/integrations/api"
@@ -24,8 +23,8 @@ func NewHttpCacheServiceClient(ctx context.Context) (httpcachev1betaconnect.Http
 
 func NewHttpCacheServiceClientWithToken(tok api.TokenSource) httpcachev1betaconnect.HttpCacheServiceClient {
 	return httpcachev1betaconnect.NewHttpCacheServiceClient(
-		http.DefaultClient,
+		newAuthenticatedHTTPClient(tok),
 		GlobalEndpoint(),
-		connect.WithInterceptors(newAuthInterceptor(tok)),
+		connect.WithInterceptors(newNamespaceHeadersInterceptor()),
 	)
 }

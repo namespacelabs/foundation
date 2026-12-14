@@ -6,7 +6,6 @@ package fnapi
 
 import (
 	"context"
-	"net/http"
 
 	"connectrpc.com/connect"
 	"namespacelabs.dev/integrations/proto/namespace/private/goproxy/goproxyv1betaconnect"
@@ -19,8 +18,8 @@ func NewGoProxyManagerServiceClient(ctx context.Context) (goproxyv1betaconnect.G
 	}
 
 	return goproxyv1betaconnect.NewGoProxyManagerServiceClient(
-		http.DefaultClient,
+		newAuthenticatedHTTPClient(tok),
 		GlobalEndpoint(),
-		connect.WithInterceptors(newAuthInterceptor(tok)),
+		connect.WithInterceptors(newNamespaceHeadersInterceptor()),
 	), nil
 }

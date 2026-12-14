@@ -17,6 +17,7 @@ import (
 	"namespacelabs.dev/foundation/internal/console"
 	"namespacelabs.dev/foundation/internal/fnapi"
 	"namespacelabs.dev/go-ids"
+	integrationsapi "namespacelabs.dev/integrations/api"
 )
 
 func DialPort(ctx context.Context, cluster *KubernetesCluster, targetPort int) (net.Conn, error) {
@@ -65,13 +66,10 @@ func DialEndpointWithToken(ctx context.Context, token fnapi.Token, endpoint stri
 		HandshakeTimeout: 15 * time.Second,
 	}
 
-	bt, err := token.IssueToken(ctx, 4*time.Hour, false)
-	if err != nil {
+	hdrs := http.Header{}
+	if err := integrationsapi.SetHTTPHeaderAuth(ctx, hdrs, http.MethodGet, endpoint, token, 4*time.Hour, false); err != nil {
 		return nil, err
 	}
-
-	hdrs := http.Header{}
-	hdrs.Add("Authorization", "Bearer "+bt)
 
 	var o dialOptions
 	for _, opt := range opts {

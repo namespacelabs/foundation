@@ -6,7 +6,6 @@ package fnapi
 
 import (
 	"context"
-	"net/http"
 
 	"buf.build/gen/go/namespace/cloud/connectrpc/go/proto/namespace/cloud/integrations/bazel/v1beta/bazelv1betaconnect"
 	"connectrpc.com/connect"
@@ -24,8 +23,8 @@ func NewBazelCacheServiceClient(ctx context.Context) (bazelv1betaconnect.BazelCa
 
 func NewBazelCacheServiceClientWithToken(tok api.TokenSource) bazelv1betaconnect.BazelCacheServiceClient {
 	return bazelv1betaconnect.NewBazelCacheServiceClient(
-		http.DefaultClient,
+		newAuthenticatedHTTPClient(tok),
 		GlobalEndpoint(),
-		connect.WithInterceptors(newAuthInterceptor(tok)),
+		connect.WithInterceptors(newNamespaceHeadersInterceptor()),
 	)
 }

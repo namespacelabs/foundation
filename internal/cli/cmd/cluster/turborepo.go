@@ -147,12 +147,10 @@ func newTurborepoListTeamsCmd() *cobra.Command {
 				return err
 			}
 
-			token, err := tokenSrc.IssueToken(ctx, time.Hour, false)
-			if err != nil {
+			if err := api.SetHTTPRequestAuth(ctx, req, tokenSrc, time.Hour, false); err != nil {
 				return err
 			}
 
-			req.Header.Add("Authorization", "Bearer "+token)
 			req.Header.Add("User-Agent", "NamespaceCLI/1.0")
 
 			resp, err := http.DefaultClient.Do(req)

@@ -323,12 +323,7 @@ func GetTenant(ctx context.Context) (GetTenantResponse, error) {
 
 func GetTenantWithToken(ctx context.Context, token api.TokenSource) (GetTenantResponse, error) {
 	return getTenant(ctx, func(ctx context.Context) (ResolvedToken, error) {
-		bearerToken, err := token.IssueToken(ctx, 15*time.Minute, false)
-		if err != nil {
-			return ResolvedToken{}, err
-		}
-
-		return ResolvedToken{BearerToken: bearerToken}, nil
+		return ResolvedToken{TokenSource: token}, nil
 	})
 }
 

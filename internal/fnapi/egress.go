@@ -6,7 +6,6 @@ package fnapi
 
 import (
 	"context"
-	"net/http"
 
 	"connectrpc.com/connect"
 	"namespacelabs.dev/integrations/proto/namespace/cloud/network/v1beta/networkv1betaconnect"
@@ -19,8 +18,8 @@ func NewEgressPolicyServiceClient(ctx context.Context) (networkv1betaconnect.Egr
 	}
 
 	return networkv1betaconnect.NewEgressPolicyServiceClient(
-		http.DefaultClient,
+		newAuthenticatedHTTPClient(tok),
 		GlobalEndpoint(),
-		connect.WithInterceptors(newAuthInterceptor(tok)),
+		connect.WithInterceptors(newNamespaceHeadersInterceptor()),
 	), nil
 }

@@ -6,7 +6,6 @@ package fnapi
 
 import (
 	"context"
-	"net/http"
 
 	"connectrpc.com/connect"
 	"namespacelabs.dev/integrations/proto/namespace/cloud/buildkite/buildkiteconnect"
@@ -19,9 +18,9 @@ func NewBuildkiteJobsServiceClient(ctx context.Context) (buildkiteconnect.JobsSe
 	}
 
 	return buildkiteconnect.NewJobsServiceClient(
-		http.DefaultClient,
+		newAuthenticatedHTTPClient(tok),
 		GlobalEndpoint(),
-		connect.WithInterceptors(newAuthInterceptor(tok)),
+		connect.WithInterceptors(newNamespaceHeadersInterceptor()),
 	), nil
 }
 
@@ -32,8 +31,8 @@ func NewBuildkiteQueueServiceClient(ctx context.Context) (buildkiteconnect.Queue
 	}
 
 	return buildkiteconnect.NewQueueServiceClient(
-		http.DefaultClient,
+		newAuthenticatedHTTPClient(tok),
 		GlobalEndpoint(),
-		connect.WithInterceptors(newAuthInterceptor(tok)),
+		connect.WithInterceptors(newNamespaceHeadersInterceptor()),
 	), nil
 }
