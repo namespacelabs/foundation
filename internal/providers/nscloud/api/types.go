@@ -5,10 +5,9 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
-
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type Permission struct {
@@ -83,24 +82,12 @@ type SecretRef struct {
 }
 
 type GetKubernetesClusterRequest struct {
-	ClusterId string `json:"cluster_id,omitempty"`
+	ClusterId     string `json:"cluster_id,omitempty"`
+	ReturnPending bool   `json:"return_pending,omitempty"`
 }
 
 type EnsureKubernetesClusterRequest struct {
 	ClusterId string `json:"cluster_id,omitempty"`
-}
-
-type WaitKubernetesClusterRequest struct {
-	ClusterId string `json:"cluster_id,omitempty"`
-}
-
-type CreateKubernetesClusterResponse struct {
-	Status       string             `json:"status,omitempty"`
-	ClusterId    string             `json:"cluster_id,omitempty"`
-	Cluster      *KubernetesCluster `json:"cluster,omitempty"`
-	Registry     *ImageRegistry     `json:"registry,omitempty"`
-	BuildCluster *BuildCluster      `json:"build_cluster,omitempty"`
-	Deadline     string             `json:"deadline,omitempty"`
 }
 
 type GetKubernetesClusterResponse struct {
@@ -122,25 +109,6 @@ type CreateInstanceResponse_ContainerReference struct {
 	ContainerId string `json:"containerId"`
 }
 
-type CreateContainersRequest struct {
-	MachineType       string                 `json:"machine_type,omitempty"`
-	Container         []*ContainerRequest    `json:"container,omitempty"`
-	Compose           []*ComposeRequest      `json:"compose,omitempty"`
-	Interactive       bool                   `json:"interactive,omitempty"`
-	DevelopmentMode   bool                   `json:"development_mode,omitempty"`
-	Feature           []string               `json:"feature,omitempty"`
-	Label             []*LabelEntry          `json:"label,omitempty"`
-	InternalExtra     string                 `json:"internal_extra,omitempty"`
-	Deadline          *timestamppb.Timestamp `json:"deadline,omitempty"`
-	Experimental      any                    `json:"experimental,omitempty"`
-	AuthorizedSshKeys []string               `json:"authorized_ssh_keys,omitempty"`
-}
-
-type StartContainersRequest struct {
-	Id        string              `json:"id,omitempty"`
-	Container []*ContainerRequest `json:"container,omitempty"`
-}
-
 type ContainerRequest struct {
 	Name           string            `json:"name,omitempty"`
 	Image          string            `json:"image,omitempty"`
@@ -154,10 +122,6 @@ type ContainerRequest struct {
 	Network        string            `json:"network,omitempty"`
 	Experimental   any               `json:"experimental,omitempty"`
 	UserOverride   *UserOverride     `json:"user_override,omitempty"`
-}
-
-type ComposeRequest struct {
-	Contents []byte `json:"contents,omitempty"`
 }
 
 type ContainerPort struct {
@@ -178,17 +142,6 @@ type ContainerPort_HttpMatch struct {
 
 type UserOverride struct {
 	User string `json:"user,omitempty"`
-}
-
-type CreateContainersResponse struct {
-	ClusterId   string       `json:"cluster_id,omitempty"`
-	ClusterUrl  string       `json:"cluster_url,omitempty"`
-	Container   []*Container `json:"container,omitempty"`
-	ApiEndpoint string       `json:"api_endpoint,omitempty"`
-}
-
-type StartContainersResponse struct {
-	Container []*Container `json:"container,omitempty"`
 }
 
 type Container struct {
@@ -311,11 +264,23 @@ type GetImageRegistryResponse struct {
 	ExtraRegistry []*ImageRegistry `json:"extra_registry,omitempty"`
 }
 
-type TailLogsRequest struct {
-	ClusterID      string          `json:"cluster_id,omitempty"`
-	UseBlockLabels bool            `json:"use_block_labels,omitempty"`
-	Include        []*LogsSelector `json:"include,omitempty"`
-	Exclude        []*LogsSelector `json:"exclude,omitempty"`
+func (r *GetImageRegistryResponse) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		NSCR               *ImageRegistry   `json:"nscr"`
+		ExtraRegistry      []*ImageRegistry `json:"extra_registry"`
+		ExtraRegistryCamel []*ImageRegistry `json:"extraRegistry"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+
+	r.NSCR = raw.NSCR
+	if len(raw.ExtraRegistryCamel) > 0 {
+		r.ExtraRegistry = raw.ExtraRegistryCamel
+	} else {
+		r.ExtraRegistry = raw.ExtraRegistry
+	}
+	return nil
 }
 
 type LogsSelector struct {
@@ -387,6 +352,24 @@ type ContainerMatcher struct {
 type ImageRegistry struct {
 	EndpointAddress string `json:"endpoint_address,omitempty"`
 	Repository      string `json:"repository,omitempty"`
+}
+
+func (r *ImageRegistry) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		EndpointAddress      string `json:"endpoint_address"`
+		EndpointAddressCamel string `json:"endpointAddress"`
+		Repository           string `json:"repository"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+
+	r.EndpointAddress = raw.EndpointAddressCamel
+	if r.EndpointAddress == "" {
+		r.EndpointAddress = raw.EndpointAddress
+	}
+	r.Repository = raw.Repository
+	return nil
 }
 
 type ClusterShape struct {
@@ -523,6 +506,23 @@ type MakeImagePublicResponse struct {
 
 type GetProfileResponse struct {
 	ClusterPlatform []string `json:"cluster_platform,omitempty"`
+}
+
+func (r *GetProfileResponse) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		ClusterPlatform      []string `json:"cluster_platform"`
+		ClusterPlatformCamel []string `json:"clusterPlatform"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+
+	if len(raw.ClusterPlatformCamel) > 0 {
+		r.ClusterPlatform = raw.ClusterPlatformCamel
+	} else {
+		r.ClusterPlatform = raw.ClusterPlatform
+	}
+	return nil
 }
 
 type RegisterIngressRequest struct {

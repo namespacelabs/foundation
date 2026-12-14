@@ -62,3 +62,138 @@ func TestFetchLogsRequestTimestampRangeUsesRFC3339(t *testing.T) {
 		t.Fatalf("json.Marshal() = %s, want protojson-style timestamp strings", jsonBody)
 	}
 }
+
+func TestGetImageRegistryResponseDecoding(t *testing.T) {
+	t.Run("camelCase protojson", func(t *testing.T) {
+		var resp GetImageRegistryResponse
+		err := json.Unmarshal([]byte(`{
+			"nscr": {"endpointAddress": "nscr.io", "repository": "tenant1"},
+			"extraRegistry": [{"endpointAddress": "extra.nscr.io", "repository": "tenant1/extra"}]
+		}`), &resp)
+		if assert.NoError(t, err) {
+			if assert.NotNil(t, resp.NSCR) {
+				assert.Equal(t, "nscr.io", resp.NSCR.EndpointAddress)
+				assert.Equal(t, "tenant1", resp.NSCR.Repository)
+			}
+			if assert.Len(t, resp.ExtraRegistry, 1) {
+				assert.Equal(t, "extra.nscr.io", resp.ExtraRegistry[0].EndpointAddress)
+				assert.Equal(t, "tenant1/extra", resp.ExtraRegistry[0].Repository)
+			}
+		}
+	})
+
+	t.Run("snake_case json", func(t *testing.T) {
+		var resp GetImageRegistryResponse
+		err := json.Unmarshal([]byte(`{
+			"nscr": {"endpoint_address": "nscr.io", "repository": "tenant1"},
+			"extra_registry": [{"endpoint_address": "extra.nscr.io", "repository": "tenant1/extra"}]
+		}`), &resp)
+		if assert.NoError(t, err) {
+			if assert.NotNil(t, resp.NSCR) {
+				assert.Equal(t, "nscr.io", resp.NSCR.EndpointAddress)
+				assert.Equal(t, "tenant1", resp.NSCR.Repository)
+			}
+			if assert.Len(t, resp.ExtraRegistry, 1) {
+				assert.Equal(t, "extra.nscr.io", resp.ExtraRegistry[0].EndpointAddress)
+				assert.Equal(t, "tenant1/extra", resp.ExtraRegistry[0].Repository)
+			}
+		}
+	})
+
+	t.Run("cluster response snake_case registry", func(t *testing.T) {
+		var resp GetKubernetesClusterResponse
+		err := json.Unmarshal([]byte(`{
+			"registry": {"endpoint_address": "nscr.io", "repository": "tenant1"}
+		}`), &resp)
+		if assert.NoError(t, err) && assert.NotNil(t, resp.Registry) {
+			assert.Equal(t, "nscr.io", resp.Registry.EndpointAddress)
+			assert.Equal(t, "tenant1", resp.Registry.Repository)
+		}
+	})
+}
+
+func TestGetProfileResponseDecoding(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want []string
+	}{
+		{
+			name: "camelCase protojson",
+			body: `{"clusterPlatform":["amd64","arm64"],"enabledPlatforms":["linux/amd64","linux/arm64"]}`,
+			want: []string{"amd64", "arm64"},
+		},
+		{
+			name: "snake_case json",
+			body: `{"cluster_platform":["amd64"]}`,
+			want: []string{"amd64"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var resp GetProfileResponse
+			if assert.NoError(t, json.Unmarshal([]byte(tc.body), &resp)) {
+				assert.Equal(t, tc.want, resp.ClusterPlatform)
+			}
+		})
+	}
+}
+
+func TestMakeAPIUsesCanonicalMethods(t *testing.T) {
+	m := MakeAPI()
+	methods := []string{
+		m.CreateInstance.Method,
+		m.GetKubernetesCluster.Method,
+		m.EnsureKubernetesCluster.Method,
+		m.ListKubernetesClusters.Method,
+		m.DestroyKubernetesCluster.Method,
+		m.ReleaseKubernetesCluster.Method,
+		m.GetKubernetesClusterSummary.Method,
+		m.GetKubernetesConfig.Method,
+		m.GetImageRegistry.Method,
+		m.FetchClusterLogs.Method,
+		m.GetProfile.Method,
+		m.RegisterIngress.Method,
+		m.ListIngresses.Method,
+		m.DeleteIngress.Method,
+		m.ListVolumes.Method,
+		m.DestroyVolume.Method,
+		m.DestroyVolumeByTag.Method,
+	}
+
+	for _, method := range methods {
+		assert.False(t, strings.HasPrefix(method, "nsl.vm."), "legacy method path %q", method)
+	}
+
+	assert.Equal(t, "namespace.private.vm.VMService/GetImageRegistry", m.GetImageRegistry.Method)
+	assert.Equal(t, "namespace.private.vm.VMService/GetProfile", m.GetProfile.Method)
+	assert.Equal(t, "namespace.private.vm.GlobalVMService/RegisterIngress", m.RegisterIngress.Method)
+	assert.Equal(t, "namespace.private.vm.GlobalVMService/ListIngresses", m.ListIngresses.Method)
+	assert.Equal(t, "namespace.private.vm.GlobalVMService/DeleteIngress", m.DeleteIngress.Method)
+}
+
+func TestLogsSelectorMatching(t *testing.T) {
+	k8sLabels := map[string]string{
+		"kubernetes_pod_namespace":  "default",
+		"kubernetes_pod_name":       "web-1",
+		"kubernetes_container_name": "app",
+	}
+	ctrLabels := map[string]string{
+		"container_namespace": "default",
+		"container_id":        "abc123",
+	}
+
+	assert.True(t, matchesLogsSelectors(k8sLabels, []*LogsSelector{{Source: "kubernetes", Namespace: "default", PodName: "web-1", ContainerName: "app"}}, nil))
+	assert.False(t, matchesLogsSelectors(k8sLabels, []*LogsSelector{{Source: "kubernetes", Namespace: "other"}}, nil))
+	assert.False(t, matchesLogsSelectors(k8sLabels, nil, []*LogsSelector{{Source: "kubernetes", ContainerName: "app"}}))
+
+	assert.True(t, matchesLogsSelectors(ctrLabels, []*LogsSelector{{Source: "containerd", Namespace: "default", ContainerID: "abc123"}}, nil))
+	assert.False(t, matchesLogsSelectors(ctrLabels, []*LogsSelector{{Source: "containerd", ContainerID: "other"}}, nil))
+	assert.False(t, matchesLogsSelectors(k8sLabels, []*LogsSelector{{Source: "containerd", ContainerID: "abc123"}}, nil))
+
+	matcher := extractMatchContainerNames([]*LogsSelector{{Source: "kubernetes", ContainerName: "app"}})
+	if assert.NotNil(t, matcher) {
+		assert.Equal(t, []string{"app"}, matcher.Values)
+	}
+	assert.Nil(t, extractMatchContainerNames([]*LogsSelector{{Source: "containerd", ContainerID: "abc123"}}))
+	assert.Nil(t, extractMatchContainerNames([]*LogsSelector{{Source: "kubernetes", PodName: "web-1"}}))
+}

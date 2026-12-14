@@ -5,23 +5,21 @@
 package api
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"regexp"
+	"strings"
 	"time"
 
-	"github.com/bcicen/jstream"
 	"github.com/cenkalti/backoff"
 	"go.uber.org/atomic"
 	"golang.org/x/exp/maps"
 	"golang.org/x/exp/slices"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/emptypb"
-	"namespacelabs.dev/foundation/framework/jsonreparser"
 	"namespacelabs.dev/foundation/internal/compute"
 	"namespacelabs.dev/foundation/internal/console"
 	"namespacelabs.dev/foundation/internal/fnapi"
@@ -30,25 +28,22 @@ import (
 	"namespacelabs.dev/foundation/internal/providers/nscloud/endpoint"
 	"namespacelabs.dev/foundation/std/tasks"
 	"namespacelabs.dev/go-ids"
+	computeapi "namespacelabs.dev/integrations/api/compute"
 	builderv1beta "namespacelabs.dev/integrations/proto/namespace/cloud/builder/v1beta"
 	computev1beta "namespacelabs.dev/integrations/proto/namespace/cloud/compute/v1beta"
+	stdlib "namespacelabs.dev/integrations/proto/namespace/stdlib"
 )
 
 type API struct {
 	CreateInstance              fnapi.Call[CreateInstanceRequest]
-	CreateContainers            fnapi.Call[CreateContainersRequest]
-	StartContainers             fnapi.Call[StartContainersRequest]
 	GetKubernetesCluster        fnapi.Call[GetKubernetesClusterRequest]
 	EnsureKubernetesCluster     fnapi.Call[EnsureKubernetesClusterRequest]
-	WaitKubernetesCluster       fnapi.Call[WaitKubernetesClusterRequest]
 	ListKubernetesClusters      fnapi.Call[ListKubernetesClustersRequest]
 	DestroyKubernetesCluster    fnapi.Call[DestroyKubernetesClusterRequest]
 	ReleaseKubernetesCluster    fnapi.Call[ReleaseKubernetesClusterRequest]
-	RefreshKubernetesCluster    fnapi.Call[RefreshKubernetesClusterRequest]
 	GetKubernetesClusterSummary fnapi.Call[GetKubernetesClusterSummaryRequest]
 	GetKubernetesConfig         fnapi.Call[GetKubernetesConfigRequest]
 	GetImageRegistry            fnapi.Call[emptypb.Empty]
-	TailClusterLogs             fnapi.Call[TailLogsRequest]
 	FetchClusterLogs            fnapi.Call[FetchLogsRequest]
 	GetProfile                  fnapi.Call[emptypb.Empty]
 	RegisterIngress             fnapi.Call[RegisterIngressRequest]
@@ -70,36 +65,10 @@ func MakeAPI() API {
 			Method:           "namespace.private.compute.InstanceService/CreateInstance",
 		},
 
-		CreateContainers: fnapi.Call[CreateContainersRequest]{
-			IssueBearerToken: fnapi.IssueBearerToken,
-			Method:           "nsl.vm.api.VMService/CreateContainers",
-		},
-
-		StartContainers: fnapi.Call[StartContainersRequest]{
-			IssueBearerToken: fnapi.IssueBearerToken,
-			Method:           "nsl.vm.api.VMService/StartContainers",
-		},
-
-		WaitKubernetesCluster: fnapi.Call[WaitKubernetesClusterRequest]{
-			IssueBearerToken: fnapi.IssueBearerToken,
-			Method:           "nsl.vm.api.VMService/WaitKubernetesCluster",
-			Retryable:        true,
-		},
-
-		RefreshKubernetesCluster: fnapi.Call[RefreshKubernetesClusterRequest]{
-			IssueBearerToken: fnapi.IssueBearerToken,
-			Method:           "nsl.vm.api.VMService/RefreshKubernetesCluster",
-		},
-
 		GetImageRegistry: fnapi.Call[emptypb.Empty]{
 			IssueBearerToken: fnapi.IssueBearerToken,
-			Method:           "nsl.vm.api.VMService/GetImageRegistry",
+			Method:           "namespace.private.vm.VMService/GetImageRegistry",
 			Retryable:        true,
-		},
-
-		TailClusterLogs: fnapi.Call[TailLogsRequest]{
-			IssueBearerToken: fnapi.IssueBearerToken,
-			Method:           "nsl.vm.logging.LoggingService/TailLogs",
 		},
 
 		FetchClusterLogs: fnapi.Call[FetchLogsRequest]{
@@ -109,27 +78,27 @@ func MakeAPI() API {
 
 		GetProfile: fnapi.Call[emptypb.Empty]{
 			IssueBearerToken: fnapi.IssueBearerToken,
-			Method:           "nsl.vm.api.VMService/GetProfile",
+			Method:           "namespace.private.vm.VMService/GetProfile",
 			Retryable:        true,
 		},
 
+		// Global APIs.
 		RegisterIngress: fnapi.Call[RegisterIngressRequest]{
 			IssueBearerToken: fnapi.IssueBearerToken,
-			Method:           "nsl.vm.api.VMService/RegisterIngress",
+			Method:           "namespace.private.vm.GlobalVMService/RegisterIngress",
 		},
 
 		ListIngresses: fnapi.Call[ListIngressesRequest]{
 			IssueBearerToken: fnapi.IssueBearerToken,
-			Method:           "nsl.vm.api.VMService/ListIngresses",
+			Method:           "namespace.private.vm.GlobalVMService/ListIngresses",
 			Retryable:        true,
 		},
 
 		DeleteIngress: fnapi.Call[DeleteIngressRequest]{
 			IssueBearerToken: fnapi.IssueBearerToken,
-			Method:           "nsl.vm.api.VMService/DeleteIngress",
+			Method:           "namespace.private.vm.GlobalVMService/DeleteIngress",
 		},
 
-		// Global APIs.
 		GetKubernetesCluster: fnapi.Call[GetKubernetesClusterRequest]{
 			IssueBearerToken: fnapi.IssueBearerToken,
 			Method:           "namespace.private.vm.GlobalVMService/GetKubernetesCluster",
@@ -437,89 +406,145 @@ func MaybeEndpoint(api string) fnapi.ResolveFunc {
 	}
 }
 
+func newComputeClient(ctx context.Context, resolver fnapi.ResolveFunc) (computeapi.Client, error) {
+	token, err := fnapi.FetchToken(ctx)
+	if err != nil {
+		return computeapi.Client{}, err
+	}
+
+	reg, err := token.PreferredRegion(ctx)
+	if err != nil {
+		return computeapi.Client{}, err
+	}
+
+	ep, err := resolver(ctx, fnapi.ResolvedToken{PreferredRegion: reg})
+	if err != nil {
+		return computeapi.Client{}, err
+	}
+
+	return computeapi.NewClientWithEndpoint(ctx, ep, token)
+}
+
+func StartContainers(ctx context.Context, instanceID, apiEndpoint string, containers []*computev1beta.ContainerRequest) ([]*Container, error) {
+	cli, err := newComputeClient(ctx, MaybeEndpoint(apiEndpoint))
+	if err != nil {
+		return nil, err
+	}
+	defer cli.Close()
+
+	resp, err := cli.Compute.StartContainers(ctx, &computev1beta.StartContainersRequest{
+		InstanceId: instanceID,
+		Containers: containers,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]*Container, len(resp.GetContainers()))
+	for i, ctr := range resp.GetContainers() {
+		ports := make([]*Container_ExportedContainerPort, len(ctr.GetExportedPort()))
+		for j, p := range ctr.GetExportedPort() {
+			proto := strings.ToLower(p.GetProto().String())
+			if p.GetProto() == computev1beta.ContainerPort_PROTO_UNKNOWN {
+				proto = "tcp"
+			}
+
+			var rules []*ContainerPort_HttpMatchRule
+			for _, r := range p.GetHttpMatchRule() {
+				rule := &ContainerPort_HttpMatchRule{
+					DoesNotRequireAuth: r.GetDoesNotRequireAuth(),
+				}
+				if m := r.GetMatch(); m != nil {
+					rule.Match = &ContainerPort_HttpMatch{
+						Method: m.GetMethod(),
+						Path:   m.GetPath(),
+					}
+				}
+				rules = append(rules, rule)
+			}
+
+			ports[j] = &Container_ExportedContainerPort{
+				Proto:         proto,
+				ContainerPort: p.GetContainerPort(),
+				ExportedPort:  p.GetExportedPort(),
+				IngressFqdn:   p.GetFqdn(),
+				HttpMatchRule: rules,
+			}
+		}
+
+		out[i] = &Container{
+			Id:           ctr.GetId(),
+			Name:         ctr.GetName(),
+			ExportedPort: ports,
+		}
+	}
+
+	return out, nil
+}
+
 func WaitClusterReady(ctx context.Context, api API, clusterId string, waitFor time.Duration, opts WaitClusterOpts) (*CreateClusterResult, error) {
 	ctx, done := context.WithTimeout(ctx, waitFor)
 	defer done()
 
-	var cr *CreateKubernetesClusterResponse
+	var getResp GetKubernetesClusterResponse
 	if err := tasks.Action("nscloud.cluster-wait").HumanReadable(opts.label()).Arg("cluster_id", clusterId).Run(ctx, func(ctx context.Context) error {
 		var progress clusterCreateProgress
-		progress.status.Store(stageHumanLabel("CREATE_ACCEPTED_WAITING_FOR_ALLOCATION", opts.WaitKind))
+		progress.status.Store(instanceStatusHumanLabel(computev1beta.InstanceMetadata_PENDING, opts.WaitKind))
 		tasks.Attachments(ctx).SetProgress(&progress)
+
+		cli, err := newComputeClient(ctx, MaybeEndpoint(opts.ApiEndpoint))
+		if err != nil {
+			return err
+		}
+		defer cli.Close()
 
 		lastStatus := "<none>"
 		tries := 0
 		for {
-			// We continue to wait for the cluster to become ready until we observe a READY.
-			if err := api.WaitKubernetesCluster.Do(ctx, WaitKubernetesClusterRequest{ClusterId: clusterId}, MaybeEndpoint(opts.ApiEndpoint), func(body io.Reader) error {
-				decoder := jstream.NewDecoder(body, 1)
-
-				// jstream gives us the streamed array segmentation, however it
-				// returns map[string]interface{} rather than typed objects. We
-				// re-trigger parsing into the response type so the remainder of
-				// our codebase operates on types.
-
-				for mv := range decoder.Stream() {
-					// If we get a payload, reset the number of tries.
-					tries = 0
-
-					var resp CreateKubernetesClusterResponse
-					if err := jsonreparser.Reparse(mv.Value, &resp); err != nil {
-						return fnerrors.InvocationError("nscloud", "failed to parse response: %w", err)
-					}
-
-					progress.set(stageHumanLabel(resp.Status, opts.WaitKind))
-					lastStatus = resp.Status
-
-					if resp.ClusterId != "" {
-						clusterId = resp.ClusterId
-					}
-
-					ready := resp.Status == "READY"
-					if opts.WaitForService != "" {
-						svc := ClusterService(resp.Cluster, opts.WaitForService)
-						if svc != nil && svc.Status == "READY" {
-							ready = true
-						}
-					}
-
-					if ready {
-						cr = &resp
-						return nil
-					}
-
-					if resp.Cluster != nil && resp.Cluster.DestroyedAt != "" {
-						// Cluster was destroyed
-						return fnerrors.InvocationError("nscloud", "cluster is destroyed (cluster id: %s)", clusterId)
-					}
+			doneWaiting, updatedID, permanent, err := waitInstanceOnce(ctx, cli, clusterId, opts, &progress, &lastStatus, &tries)
+			if updatedID != "" {
+				clusterId = updatedID
+			}
+			if doneWaiting {
+				break
+			}
+			if err != nil {
+				if permanent || isNonRetryableWaitError(err) {
+					return err
 				}
 
-				return fnerrors.InvocationError("nscloud", "stream closed before cluster became ready")
-			}); err != nil {
 				tries++
 				if tries >= 3 {
 					return fnerrors.InvocationError("nscloud", "cluster never became ready (last status was %q, cluster id: %s): %w", lastStatus, clusterId, err)
-				} else {
-					fmt.Fprintf(console.Debug(ctx), "Failed to wait for cluster: %v\n", err)
 				}
-			}
-
-			if cr != nil {
-				break
+				fmt.Fprintf(console.Debug(ctx), "Failed to wait for cluster: %v\n", err)
 			}
 
 			if err := ctx.Err(); err != nil {
-				return err // Check if we've been cancelled.
+				return err
 			}
 
-			time.Sleep(time.Second)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Second):
+			}
 		}
 
-		if cr.Cluster.EndpointAddress != "" {
-			tasks.Attachments(ctx).AddResult("cluster_address", cr.Cluster.EndpointAddress)
+		if err := api.GetKubernetesCluster.Do(ctx, GetKubernetesClusterRequest{
+			ClusterId:     clusterId,
+			ReturnPending: opts.WaitForService != "",
+		}, MaybeEndpoint(opts.ApiEndpoint), fnapi.DecodeJSONResponse(&getResp)); err != nil {
+			return err
 		}
 
-		tasks.Attachments(ctx).AddResult("deadline", cr.Cluster.Deadline)
+		if getResp.Cluster != nil {
+			if getResp.Cluster.EndpointAddress != "" {
+				tasks.Attachments(ctx).AddResult("cluster_address", getResp.Cluster.EndpointAddress)
+			}
+
+			tasks.Attachments(ctx).AddResult("deadline", getResp.Cluster.Deadline)
+		}
 
 		return nil
 	}); err != nil {
@@ -527,14 +552,17 @@ func WaitClusterReady(ctx context.Context, api API, clusterId string, waitFor ti
 	}
 
 	result := &CreateClusterResult{
-		ClusterId:    cr.ClusterId,
-		Cluster:      cr.Cluster,
-		BuildCluster: cr.BuildCluster,
+		ClusterId:    clusterId,
+		Cluster:      getResp.Cluster,
+		BuildCluster: getResp.BuildCluster,
 	}
 
-	if cr.Deadline != "" {
-		t, err := time.Parse(time.RFC3339, cr.Deadline)
-		if err == nil {
+	deadlineStr := getResp.Deadline
+	if deadlineStr == "" && getResp.Cluster != nil {
+		deadlineStr = getResp.Cluster.Deadline
+	}
+	if deadlineStr != "" {
+		if t, err := time.Parse(time.RFC3339, deadlineStr); err == nil {
 			result.Deadline = &t
 		}
 	}
@@ -542,21 +570,79 @@ func WaitClusterReady(ctx context.Context, api API, clusterId string, waitFor ti
 	return result, nil
 }
 
-func stageHumanLabel(stage, kind string) string {
-	switch stage {
-	case "CREATE_ACCEPTED_WAITING_FOR_ALLOCATION":
+func waitInstanceOnce(ctx context.Context, cli computeapi.Client, clusterId string, opts WaitClusterOpts, progress *clusterCreateProgress, lastStatus *string, tries *int) (bool, string, bool, error) {
+	streamCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	stream, err := cli.Compute.WaitInstance(streamCtx, &computev1beta.WaitInstanceRequest{
+		InstanceId: clusterId,
+	})
+	if err != nil {
+		return false, clusterId, false, err
+	}
+
+	received := false
+	for {
+		resp, err := stream.Recv()
+		if err == io.EOF {
+			if received {
+				return true, clusterId, false, nil
+			}
+			return false, clusterId, false, fnerrors.InvocationError("nscloud", "stream closed before cluster became ready")
+		}
+		if err != nil {
+			return false, clusterId, false, err
+		}
+
+		received = true
+		*tries = 0
+
+		md := resp.GetMetadata()
+		if md == nil {
+			continue
+		}
+
+		progress.set(instanceStatusHumanLabel(md.GetStatus(), opts.WaitKind))
+		*lastStatus = md.GetStatus().String()
+
+		if md.GetInstanceId() != "" {
+			clusterId = md.GetInstanceId()
+		}
+
+		if md.GetDestroyedAt() != nil || md.GetStatus() == computev1beta.InstanceMetadata_DESTROYED {
+			return false, clusterId, true, fnerrors.InvocationError("nscloud", "cluster is destroyed (cluster id: %s)", clusterId)
+		}
+
+		if opts.WaitForService != "" && hasReadyService(md.GetServices(), opts.WaitForService) {
+			return true, clusterId, false, nil
+		}
+	}
+}
+
+func hasReadyService(services []*computev1beta.InstanceMetadata_Service, name string) bool {
+	for _, svc := range services {
+		if svc.GetName() == name && svc.GetStatus() == computev1beta.InstanceMetadata_Service_READY {
+			return true
+		}
+	}
+	return false
+}
+
+func isNonRetryableWaitError(err error) bool {
+	switch status.Code(err) {
+	case codes.Canceled, codes.InvalidArgument, codes.NotFound, codes.PermissionDenied, codes.Unauthenticated, codes.FailedPrecondition:
+		return true
+	default:
+		return false
+	}
+}
+
+func instanceStatusHumanLabel(st computev1beta.InstanceMetadata_Status, kind string) string {
+	switch st {
+	case computev1beta.InstanceMetadata_PENDING:
 		return "Waiting for resources"
 
-	case "COMMITTED":
-		return "Assigning machine"
-
-	case "NAMESPACE_CREATED":
-		return "Starting isolated environment"
-
-	case "NAMESPACE_READY":
-		return "Waiting for core services"
-
-	case "CORE_SERVICES_READY":
+	case computev1beta.InstanceMetadata_CREATING:
 		switch kind {
 		case "kubernetes":
 			return "Waiting for Kubernetes"
@@ -565,17 +651,20 @@ func stageHumanLabel(stage, kind string) string {
 			return "Waiting for build cluster"
 
 		default:
-			return "Waiting for containers"
+			return "Starting isolated environment"
 		}
 
-	case "KUBERNETES_READY", "KUBERNETES_LOAD_BALANCER_READY":
-		return "Waiting to settle"
+	case computev1beta.InstanceMetadata_RUNNING:
+		return "Ready"
 
-	case "BUILD_CLUSTER_READY":
-		return "Waiting to settle"
+	case computev1beta.InstanceMetadata_DESTROYING, computev1beta.InstanceMetadata_DESTROYED:
+		return "Destroyed"
+
+	case computev1beta.InstanceMetadata_ERROR:
+		return "Error"
 	}
 
-	return stage
+	return st.String()
 }
 
 func ClusterService(cluster *KubernetesCluster, name string) *Cluster_ServiceState {
@@ -707,39 +796,146 @@ var (
 	streamResetError = regexp.MustCompile("^stream error:.*; received from peer$")
 )
 
-func TailClusterLogs(ctx context.Context, api API, opts *LogsOpts, handle func(LogBlock) error) error {
-	return api.TailClusterLogs.Do(ctx, TailLogsRequest{
-		ClusterID:      opts.ClusterID,
-		UseBlockLabels: true,
-		Include:        opts.Include,
-		Exclude:        opts.Exclude,
-	}, MaybeEndpoint(opts.ApiEndpoint), func(r io.Reader) error {
-		scanner := bufio.NewScanner(r)
-		for scanner.Scan() {
-			var logBlock LogBlock
-			data := scanner.Bytes()
-			if err := json.Unmarshal(data, &logBlock); err != nil {
-				fmt.Fprintf(console.Debug(ctx), "Failed to process a log entry %s: %v\n", string(data), err)
-				continue
-			}
+func TailClusterLogs(ctx context.Context, _ API, opts *LogsOpts, handle func(LogBlock) error) error {
+	cli, err := newComputeClient(ctx, MaybeEndpoint(opts.ApiEndpoint))
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
 
-			if handle != nil {
-				if err := handle(logBlock); err != nil {
-					return err
-				}
-			}
+	stream, err := cli.Observability.StreamInstanceLogs(ctx, &computev1beta.StreamInstanceLogsRequest{
+		InstanceId:          opts.ClusterID,
+		Follow:              true,
+		MatchContainerNames: extractMatchContainerNames(opts.Include),
+	})
+	if err != nil {
+		return err
+	}
+
+	for {
+		block, err := stream.Recv()
+		if err == io.EOF {
+			return nil
 		}
-
-		if err := scanner.Err(); err != nil {
-			// XXX Replace with pagination
+		if err != nil {
 			if streamResetError.MatchString(err.Error()) {
 				return fnerrors.Newf("Logs stream reset. We saw: %w\n\nThis can happen if no new logs arrived for a long time.\nIf you are still expecting new logs, please retry.", err)
 			}
 
 			return fnerrors.Newf("cluster log stream closed with error: %w", err)
 		}
+
+		if !matchesLogsSelectors(block.GetLabels(), opts.Include, opts.Exclude) {
+			continue
+		}
+
+		if handle == nil {
+			continue
+		}
+
+		lb := LogBlock{
+			Labels: block.GetLabels(),
+		}
+		for _, line := range block.GetLines() {
+			var ts time.Time
+			if line.GetTimestamp() != nil {
+				ts = line.GetTimestamp().AsTime()
+			}
+			lb.Line = append(lb.Line, LogLine{
+				Timestamp: ts,
+				Content:   line.GetContent(),
+				Stream:    line.GetStream(),
+			})
+		}
+
+		if err := handle(lb); err != nil {
+			return err
+		}
+	}
+}
+
+func extractMatchContainerNames(include []*LogsSelector) *stdlib.StringMatcher {
+	if len(include) == 0 {
 		return nil
-	})
+	}
+
+	var names []string
+	for _, sel := range include {
+		if sel == nil || sel.ContainerName == "" || sel.Source == "containerd" {
+			return nil
+		}
+		names = append(names, sel.ContainerName)
+	}
+
+	return &stdlib.StringMatcher{
+		Op:     stdlib.StringMatcher_IS_ANY_OF,
+		Values: names,
+	}
+}
+
+func matchesLogsSelectors(labels map[string]string, include, exclude []*LogsSelector) bool {
+	if len(include) > 0 {
+		matched := false
+		for _, sel := range include {
+			if matchesLogsSelector(labels, sel) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+
+	for _, sel := range exclude {
+		if matchesLogsSelector(labels, sel) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func matchesLogsSelector(labels map[string]string, sel *LogsSelector) bool {
+	if sel == nil {
+		return true
+	}
+
+	switch sel.Source {
+	case "", "kubernetes":
+		if sel.Namespace != "" && labels["kubernetes_pod_namespace"] != sel.Namespace {
+			return false
+		}
+		if sel.PodName != "" && labels["kubernetes_pod_name"] != sel.PodName {
+			return false
+		}
+		if sel.ContainerName != "" && labels["kubernetes_container_name"] != sel.ContainerName {
+			return false
+		}
+		if sel.Source == "kubernetes" && sel.Namespace == "" && sel.PodName == "" && sel.ContainerName == "" {
+			if labels["kubernetes_pod_name"] == "" && labels["kubernetes_pod_namespace"] == "" && labels["kubernetes_container_name"] == "" {
+				return false
+			}
+		}
+		return true
+
+	case "containerd":
+		if sel.Namespace != "" && labels["container_namespace"] != sel.Namespace && labels["namespace"] != sel.Namespace {
+			return false
+		}
+		if sel.ContainerID != "" && labels["container_id"] != sel.ContainerID {
+			return false
+		}
+		if sel.Namespace == "" && sel.ContainerID == "" {
+			if labels["container_id"] == "" && labels["container_namespace"] == "" {
+				return false
+			}
+		}
+		return true
+
+	default:
+		return true
+	}
 }
 
 func FetchClusterLogs(ctx context.Context, api API, req FetchLogsRequest) (*FetchLogsResponse, error) {
@@ -820,13 +1016,33 @@ type clusterCreateProgress struct {
 func (crp *clusterCreateProgress) set(status string)      { crp.status.Store(status) }
 func (crp *clusterCreateProgress) FormatProgress() string { return crp.status.Load() }
 
-func RefreshCluster(ctx context.Context, api API, req RefreshKubernetesClusterRequest, endpoint string) (*RefreshKubernetesClusterResponse, error) {
-	var response RefreshKubernetesClusterResponse
-	if err := api.RefreshKubernetesCluster.Do(ctx, req, MaybeEndpoint(endpoint), fnapi.DecodeJSONResponse(&response)); err != nil {
+func RefreshCluster(ctx context.Context, _ API, req RefreshKubernetesClusterRequest, endpoint string) (*RefreshKubernetesClusterResponse, error) {
+	cli, err := newComputeClient(ctx, MaybeEndpoint(endpoint))
+	if err != nil {
+		return nil, err
+	}
+	defer cli.Close()
+
+	extendReq := &computev1beta.ExtendInstanceRequest{
+		InstanceId: req.ClusterId,
+	}
+	if req.ExtendBySecs > 0 {
+		extendReq.ExtendBy = durationpb.New(time.Duration(req.ExtendBySecs) * time.Second)
+	}
+	if req.EnsureMinimumSecs > 0 {
+		extendReq.EnsureMinimum = durationpb.New(time.Duration(req.EnsureMinimumSecs) * time.Second)
+	}
+
+	resp, err := cli.Compute.ExtendInstance(ctx, extendReq)
+	if err != nil {
 		return nil, err
 	}
 
-	return &response, nil
+	out := &RefreshKubernetesClusterResponse{}
+	if resp.GetNewDeadline() != nil {
+		out.NewDeadline = resp.GetNewDeadline().AsTime().Format(time.RFC3339)
+	}
+	return out, nil
 }
 
 func StartRefreshing(ctx context.Context, api API, cluster *KubernetesCluster, handle func(error) error) error {
