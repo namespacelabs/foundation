@@ -57,9 +57,19 @@ func NewBazelCmd() *cobra.Command {
 	invocation.AddCommand(newBazelInvocationListCmd())
 	invocation.AddCommand(newBazelInvocationReportCmd())
 
+	worker := &cobra.Command{
+		Use:     "worker",
+		Aliases: []string{"workers"},
+		Short:   "Bazel remote execution worker related functionality.",
+	}
+	worker.AddCommand(newBazelWorkerListCmd())
+	worker.AddCommand(newBazelWorkerInspectCmd())
+	worker.AddCommand(newBazelWorkerDrainCmd())
+
 	cmd.AddCommand(cache)
 	cmd.AddCommand(execution)
 	cmd.AddCommand(invocation)
+	cmd.AddCommand(worker)
 	cmd.AddCommand(newBazelCreateTokenCmd())
 	cmd.AddCommand(newSetupBazelCmd())
 
