@@ -28,7 +28,7 @@ var (
 		"resourceLimits", "resourceRequests", "terminationGracePeriodSeconds", "fsGroupChangePolicy",
 		"startupGracePeriodSeconds",
 		"extensions", "nodeSelector", "replicas", "priorityClass", "pod_anti_affinity", "update_strategy",
-		"spread_constraints", "listeners",
+		"spread_constraints", "dns_options", "listeners",
 		// This is needed for the "spec" in server templates. This can't be a private field, otherwise it can't be overridden.
 		"spec",
 	}
@@ -76,6 +76,7 @@ type cueServerExtension struct {
 	PodAntiAffinity   *schema.PodAntiAffinity   `json:"pod_anti_affinity,omitempty"`
 	UpdateStrategy    *schema.UpdateStrategy    `json:"update_strategy,omitempty"`
 	SpreadConstraints *schema.SpreadConstraints `json:"spread_constraints,omitempty"`
+	DNSOptions        []*schema.DNSOption       `json:"dns_options,omitempty"`
 
 	Listeners map[string]cuefrontend.CueListenerConfiguration `json:"listeners,omitempty"`
 
@@ -432,6 +433,7 @@ func parseServerExtension(ctx context.Context, env *schema.Environment, pl parsi
 	out.PodAntiAffinity = bits.PodAntiAffinity
 	out.UpdateStrategy = bits.UpdateStrategy
 	out.SpreadConstraints = bits.SpreadConstraints
+	out.DnsOptions = bits.DNSOptions
 
 	for name, lst := range bits.Listeners {
 		pm, err := cuefrontend.ParsePort("server-port-"+name, lst.Port)

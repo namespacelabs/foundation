@@ -417,6 +417,14 @@ func (cs *computeState) computeServerContents(ctx context.Context, rp *resourceP
 				ps.MergedFragment.UpdateStrategy = frag.UpdateStrategy
 			}
 
+			if len(frag.DnsOptions) > 0 {
+				if len(ps.MergedFragment.DnsOptions) > 0 {
+					return fnerrors.Newf("dns_options defined more than once")
+				}
+
+				ps.MergedFragment.DnsOptions = frag.DnsOptions
+			}
+
 			if frag.Permissions != nil {
 				if ps.MergedFragment.Permissions == nil {
 					ps.MergedFragment.Permissions = &schema.ServerPermissions{}

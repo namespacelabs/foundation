@@ -165,6 +165,19 @@ func prepareDeployment(ctx context.Context, target BoundNamespace, deployable ru
 		spec = spec.WithPriorityClassName(deployable.PriorityClass)
 	}
 
+	if len(deployable.DNSOptions) > 0 {
+		dns := applycorev1.PodDNSConfig()
+		for _, option := range deployable.DNSOptions {
+			if option.GetName() == "" {
+				return fnerrors.NewWithLocation(deployable.ErrorLocation, "dns_options requires a name for each option")
+			}
+			opt := applycorev1.PodDNSConfigOption().WithName(option.Name)
+			opt.Value = option.Value
+			dns.WithOptions(opt)
+		}
+		spec.WithDNSConfig(dns)
+	}
+
 	if target.planning != nil {
 		nodeSelector := target.planning.DefaultNodeSelector
 

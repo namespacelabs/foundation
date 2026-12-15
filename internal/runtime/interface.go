@@ -247,6 +247,7 @@ type DeployableSpec struct {
 	PodAntiAffinity     *schema.PodAntiAffinity
 	UpdateStrategy      *schema.UpdateStrategy
 	SpreadConstraints   *schema.SpreadConstraints
+	DNSOptions          []*schema.DNSOption
 
 	MainContainer ContainerRunOpts
 	Sidecars      []SidecarRunOpts
