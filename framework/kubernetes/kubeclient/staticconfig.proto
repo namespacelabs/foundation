@@ -13,4 +13,14 @@ message StaticConfig {
     bytes  certificate_authority_data = 2;
     bytes  client_certificate_data    = 3;
     bytes  client_key_data            = 4;
+    Authentication authentication     = 5;
+
+    enum Authentication {
+        // Client certificate, when set.
+        AUTHENTICATION_UNSPECIFIED = 0;
+        // The endpoint is a Tailscale API server proxy, which authenticates
+        // the caller by its tailnet identity. Equivalent to the configuration
+        // written by `tailscale configure kubeconfig`.
+        TAILSCALE_PROXY = 1;
+    }
 }

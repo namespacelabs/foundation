@@ -6,6 +6,8 @@ package kubeclient
 
 import "k8s.io/client-go/tools/clientcmd/api"
 
+const tailscaleProxyToken = "unused"
+
 func MakeApiConfig(cr *StaticConfig) *api.Config {
 	cfg := api.NewConfig()
 	cluster := api.NewCluster()
@@ -14,6 +16,11 @@ func MakeApiConfig(cr *StaticConfig) *api.Config {
 	auth := api.NewAuthInfo()
 	auth.ClientCertificateData = cr.ClientCertificateData
 	auth.ClientKeyData = cr.ClientKeyData
+	if cr.Authentication == StaticConfig_TAILSCALE_PROXY {
+		// The proxy ignores the token, but without any credential kubectl
+		// prompts for a username.
+		auth.Token = tailscaleProxyToken
+	}
 	c := api.NewContext()
 	c.Cluster = "default"
 	c.AuthInfo = "default"
