@@ -197,3 +197,35 @@ func TestLogsSelectorMatching(t *testing.T) {
 	assert.Nil(t, extractMatchContainerNames([]*LogsSelector{{Source: "containerd", ContainerID: "abc123"}}))
 	assert.Nil(t, extractMatchContainerNames([]*LogsSelector{{Source: "kubernetes", PodName: "web-1"}}))
 }
+
+func TestKubernetesClusterMetadataDecoding(t *testing.T) {
+	var resp ListKubernetesClustersResponse
+	err := json.Unmarshal([]byte(`{
+		"cluster": [{
+			"cluster_id": "sched-1",
+			"status": "RUNNING",
+			"site": "iad",
+			"unique_tag": "bazel-exec-scheduler-default-abc1234567890",
+			"ingress_domain": "us-east.namespaced.app",
+			"user_label": {"bazel.purpose": "scheduler", "bazel.cluster": "default"},
+			"initial_containers": [{
+				"name": "bazel-remote-scheduler",
+				"exported_port": [{
+					"container_port": 8081,
+					"ingress_fqdn": "ui-sched-1.us-east.namespaced.app"
+				}]
+			}]
+		}]
+	}`), &resp)
+	if assert.NoError(t, err) && assert.Len(t, resp.Clusters, 1) {
+		cl := resp.Clusters[0]
+		assert.Equal(t, "sched-1", cl.ClusterId)
+		assert.Equal(t, "RUNNING", cl.Status)
+		assert.Equal(t, "iad", cl.Site)
+		assert.Equal(t, "bazel-exec-scheduler-default-abc1234567890", cl.UniqueTag)
+		if assert.Len(t, cl.InitialContainers, 1) && assert.Len(t, cl.InitialContainers[0].ExportedPort, 1) {
+			assert.Equal(t, int32(8081), cl.InitialContainers[0].ExportedPort[0].ContainerPort)
+			assert.Equal(t, "ui-sched-1.us-east.namespaced.app", cl.InitialContainers[0].ExportedPort[0].IngressFqdn)
+		}
+	}
+}

@@ -184,6 +184,10 @@ type KubernetesClusterMetadata struct {
 	Deadline          string        `json:"deadline,omitempty"`
 	DocumentedPurpose string        `json:"documented_purpose,omitempty"`
 	Shape             *ClusterShape `json:"shape,omitempty"`
+	Status            string        `json:"status,omitempty"`
+	Site              string        `json:"site,omitempty"`
+	UniqueTag         string        `json:"unique_tag,omitempty"`
+	InitialContainers []*Container  `json:"initial_containers,omitempty"`
 
 	KubernetesDistribution string   `json:"kubernetes_distribution,omitempty"`
 	Platform               []string `json:"platform,omitempty"`
