@@ -75,6 +75,36 @@ func TestDeploymentCapabilities(t *testing.T) {
 	}
 }
 
+func TestDeploymentDNSOptions(t *testing.T) {
+	value := "1"
+	for _, tt := range []struct {
+		name    string
+		options []*schema.DNSOption
+		want    string
+	}{
+		{"default", nil, `null`},
+		{"resolver options", []*schema.DNSOption{{Name: "ndots", Value: &value}, {Name: "use-vc"}}, `{"options":[{"name":"ndots","value":"1"},{"name":"use-vc"}]}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			state := &serverRunState{}
+			err := prepareDeployment(context.Background(), BoundNamespace{namespace: "test-ns"}, runtime.DeployableSpec{
+				Id: "serverid", Name: "server", Class: schema.DeployableClass_STATELESS,
+				PackageRef:    schema.MakePackageSingleRef("example.com/server"),
+				MainContainer: runtime.ContainerRunOpts{Image: oci.ImageID{Repository: "example.com/server"}},
+				DNSOptions:    tt.options,
+			}, deployOpts{}, state)
+			if !assert.NoError(t, err) {
+				return
+			}
+			op := state.operations[len(state.operations)-1].(kubedef.EnsureDeployment)
+			pod := op.Resource.(*appsv1.DeploymentApplyConfiguration).Spec.Template.Spec
+			encoded, err := json.Marshal(pod.DNSConfig)
+			assert.NoError(t, err)
+			assert.JSONEq(t, tt.want, string(encoded))
+		})
+	}
+}
+
 func TestStatefulSetFSGroupChangePolicy(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
