@@ -2,6 +2,8 @@
 
 npm wrapper for the [Namespace](https://namespace.so) CLI (`nsc`).
 
+Requires Node.js 22 or newer on macOS or Linux.
+
 ## Usage
 
 Run nsc commands directly with npx:

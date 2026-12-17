@@ -8,7 +8,6 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
-const { Readable } = require("stream");
 const tar = require("tar");
 
 const TOOL_NAME = "nsc";
@@ -196,21 +195,13 @@ async function install(options = {}) {
 
 	verifySha256(tarGzBuffer, info.sha256);
 
-	await new Promise((resolve, reject) => {
-		const stream = Readable.from(tarGzBuffer);
-		stream
-			.pipe(
-				tar.x({
-					cwd: binDir,
-					filter: (p) =>
-						p === TOOL_NAME ||
-						p === DOCKER_CRED_HELPER_NAME ||
-						p === BAZEL_CRED_HELPER_NAME,
-					gzip: true,
-				})
-			)
-			.on("finish", resolve)
-			.on("error", reject);
+	await tar.x({
+		input: tarGzBuffer,
+		cwd: binDir,
+		filter: (p) =>
+			p === TOOL_NAME ||
+			p === DOCKER_CRED_HELPER_NAME ||
+			p === BAZEL_CRED_HELPER_NAME,
 	});
 
 	fs.chmodSync(path.join(binDir, TOOL_NAME), 0o755);

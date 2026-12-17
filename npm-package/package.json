@@ -20,10 +20,10 @@
     "lib"
   ],
   "engines": {
-    "node": ">=14"
+    "node": ">=22"
   },
   "dependencies": {
-    "tar": "^7.4.3"
+    "tar": "^8.1.9"
   },
   "devDependencies": {
     "jest": "^30.5.2"
