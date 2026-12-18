@@ -25,7 +25,6 @@ import (
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
-	oteltrace "go.opentelemetry.io/otel/trace"
 	t "go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 	"golang.org/x/exp/slices"
@@ -83,26 +82,6 @@ func (e Exporter) RegisterMetrics(exp metric.Exporter) error {
 
 func ProvideExporter(_ context.Context, args *ExporterArgs, _ ExtensionDeps) (Exporter, error) {
 	return Exporter{args.Name}, nil
-}
-
-type SpanProcessor struct {
-	name string
-}
-
-func NewSpanProcessor(name string) SpanProcessor {
-	return SpanProcessor{name: name}
-}
-
-func (e SpanProcessor) Register(processor sdktrace.SpanProcessor) error {
-	global.mu.Lock()
-	defer global.mu.Unlock()
-
-	if global.initialized {
-		return errors.New("SpanProcessor.Register after initialization was complete")
-	}
-
-	global.spanProcessors = append(global.spanProcessors, processor)
-	return nil
 }
 
 type Detector struct {
@@ -409,28 +388,6 @@ type deferredTracerProvider struct{}
 
 func (deferredTracerProvider) GetTracerProvider() (t.TracerProvider, error) {
 	return getTracerProvider()
-}
-
-func Tracer(pkg *core.Package, p DeferredTracerProvider) (oteltrace.Tracer, error) {
-	tracer, err := p.GetTracerProvider()
-	if err != nil {
-		return nil, err
-	}
-
-	if tracer == nil {
-		return nil, nil
-	}
-
-	return tracer.Tracer(pkg.PackageName), nil
-}
-
-func MustTracer(pkg *core.Package, p DeferredTracerProvider) oteltrace.Tracer {
-	t, err := Tracer(pkg, p)
-	if err != nil {
-		panic(err)
-	}
-
-	return t
 }
 
 type fileExporter struct {
