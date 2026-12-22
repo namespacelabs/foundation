@@ -54,8 +54,90 @@ func NewEgressCmd() *cobra.Command {
 
 	cmd.AddCommand(newEgressLogsCmd())
 	cmd.AddCommand(newEgressPolicyCmd())
+	cmd.AddCommand(newEgressRulesetCmd())
 
 	return cmd
+}
+
+func newEgressRulesetCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "ruleset",
+		Short:   "Inspect Namespace-managed egress rulesets.",
+		Example: "  nsc egress ruleset list\n  nsc egress ruleset describe github-actions",
+		Args:    cobra.NoArgs,
+	}
+	list := &cobra.Command{
+		Use:     "list",
+		Short:   "List rulesets available for additional_rulesets.",
+		Example: "  nsc egress ruleset list -o json",
+		Args:    cobra.NoArgs,
+	}
+	describe := &cobra.Command{
+		Use:     "describe <tag>",
+		Short:   "Show a managed egress ruleset by tag or alias.",
+		Example: "  nsc egress ruleset describe github-actions",
+		Args:    cobra.ExactArgs(1),
+	}
+	output := cmd.PersistentFlags().StringP("output", "o", "plain", "One of plain or json.")
+	cmd.AddCommand(fncobra.Cmd(list).Do(func(ctx context.Context) error {
+		client, err := newEgressPolicyClient(ctx)
+		if err != nil {
+			return fnerrors.Newf("failed to create egress policy client: %w", err)
+		}
+		res, err := client.ListEgressRulesets(ctx, connect.NewRequest(&networkv1beta.ListEgressRulesetsRequest{}))
+		if err != nil {
+			return fnerrors.Newf("failed to list egress rulesets: %w", err)
+		}
+		entries := make([]egressEntry, 0, len(res.Msg.Rulesets))
+		for _, rs := range res.Msg.Rulesets {
+			entries = append(entries, egressEntry{Tag: rs.Tag, Description: rs.Description, Aliases: rs.Aliases})
+		}
+		return printEgressEntries(console.Stdout(ctx), *output, entries, "No egress rulesets available.")
+	}))
+	cmd.AddCommand(fncobra.Cmd(describe).DoWithArgs(func(ctx context.Context, args []string) error {
+		client, err := newEgressPolicyClient(ctx)
+		if err != nil {
+			return fnerrors.Newf("failed to create egress policy client: %w", err)
+		}
+		res, err := client.GetEgressRuleset(ctx, connect.NewRequest(&networkv1beta.GetEgressRulesetRequest{Tag: args[0]}))
+		if err != nil {
+			return fnerrors.Newf("failed to get egress ruleset %q: %w", args[0], err)
+		}
+		return printEgressRuleset(console.Stdout(ctx), *output, res.Msg.Ruleset)
+	}))
+	return cmd
+}
+
+func printEgressRuleset(stdout io.Writer, output string, rs *networkv1beta.EgressRuleset) error {
+	switch output {
+	case "json":
+		data, err := (protojson.MarshalOptions{UseProtoNames: true, Indent: "  "}).Marshal(rs)
+		if err != nil {
+			return fnerrors.InternalError("failed to encode egress ruleset: %w", err)
+		}
+		_, err = fmt.Fprintln(stdout, string(data))
+		return err
+	case "plain":
+		w := tabwriter.NewWriter(stdout, 0, 0, 3, ' ', 0)
+		fmt.Fprintf(w, "Tag:\t%s\n", rs.Tag)
+		if len(rs.Aliases) > 0 {
+			fmt.Fprintf(w, "Aliases:\t%s\n", strings.Join(rs.Aliases, ", "))
+		}
+		fmt.Fprintf(w, "Description:\t%s\nRules:\t%d\n", rs.Description, len(rs.Rules))
+		for _, rule := range rs.Rules {
+			fmt.Fprintf(w, "  %s\t%s", rule.Op, strings.Join(rule.GetMatcher().GetMatchDomains(), ", "))
+			if rule.Proxy != nil {
+				fmt.Fprintf(w, " via %s", rule.Proxy.ViaDomain)
+			}
+			if rule.Inject != nil {
+				fmt.Fprintf(w, " (header: %s)", rule.Inject.HeaderName)
+			}
+			fmt.Fprintln(w)
+		}
+		return w.Flush()
+	default:
+		return fnerrors.Newf("invalid output format: %s", output)
+	}
 }
 
 func newEgressPolicyCmd() *cobra.Command {
@@ -93,7 +175,11 @@ func newEgressPolicyListCmd() *cobra.Command {
 			return fnerrors.Newf("failed to list egress policies: %w", err)
 		}
 
-		return printEgressPolicies(ctx, *output, res.Msg.Policies)
+		entries := make([]egressEntry, 0, len(res.Msg.Policies))
+		for _, entry := range res.Msg.Policies {
+			entries = append(entries, egressEntry{Tag: entry.Policy.Tag, Description: entry.Policy.Description})
+		}
+		return printEgressEntries(console.Stdout(ctx), *output, entries, "No egress policies configured.")
 	})
 }
 
@@ -246,9 +332,10 @@ func printEgressPolicyExample(ctx context.Context) {
 	fmt.Fprintln(stdout, exampleEgressPolicyJSON)
 }
 
-type egressPolicyView struct {
-	Tag         string `json:"tag"`
-	Description string `json:"description,omitempty"`
+type egressEntry struct {
+	Tag         string   `json:"tag"`
+	Description string   `json:"description,omitempty"`
+	Aliases     []string `json:"aliases,omitempty"`
 }
 
 func parseEgressPolicy(contents []byte) (*networkv1beta.EgressPolicy, error) {
@@ -405,17 +492,12 @@ func messageHasUnknownFields(message protoreflect.Message) bool {
 	return found
 }
 
-func printEgressPolicies(ctx context.Context, output string, entries []*networkv1beta.ListEgressPoliciesResponse_EgressPolicyEntry) error {
+func printEgressEntries(stdout io.Writer, output string, entries []egressEntry, empty string) error {
 	if output == "json" {
-		views := make([]egressPolicyView, 0, len(entries))
-		for _, entry := range entries {
-			views = append(views, egressPolicyView{Tag: entry.Policy.Tag, Description: entry.Policy.Description})
-		}
-
-		enc := json.NewEncoder(console.Stdout(ctx))
+		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(views); err != nil {
-			return fnerrors.InternalError("failed to encode egress policies as JSON: %w", err)
+		if err := enc.Encode(entries); err != nil {
+			return fnerrors.InternalError("failed to encode egress entries as JSON: %w", err)
 		}
 		return nil
 	}
@@ -423,18 +505,20 @@ func printEgressPolicies(ctx context.Context, output string, entries []*networkv
 		return fnerrors.Newf("invalid output format: %s", output)
 	}
 
-	stdout := console.Stdout(ctx)
 	if len(entries) == 0 {
-		fmt.Fprintln(stdout, "No egress policies configured.")
+		fmt.Fprintln(stdout, empty)
 		return nil
 	}
 
 	for _, entry := range entries {
-		if entry.Policy.Description == "" {
-			fmt.Fprintln(stdout, entry.Policy.Tag)
-		} else {
-			fmt.Fprintf(stdout, "%s\t%s\n", entry.Policy.Tag, entry.Policy.Description)
+		fmt.Fprint(stdout, entry.Tag)
+		if len(entry.Aliases) > 0 {
+			fmt.Fprintf(stdout, "\t(aliases: %s)", strings.Join(entry.Aliases, ", "))
 		}
+		if entry.Description != "" {
+			fmt.Fprintf(stdout, "\t%s", entry.Description)
+		}
+		fmt.Fprintln(stdout)
 	}
 
 	return nil
