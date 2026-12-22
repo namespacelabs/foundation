@@ -14,9 +14,31 @@ import (
 	"testing"
 
 	"connectrpc.com/connect"
+	"github.com/stretchr/testify/assert"
 	networkv1beta "namespacelabs.dev/integrations/proto/namespace/cloud/network/v1beta"
 	"namespacelabs.dev/integrations/proto/namespace/cloud/network/v1beta/networkv1betaconnect"
 )
+
+func TestEgressRulesetOutput(t *testing.T) {
+	var out bytes.Buffer
+	assert.NoError(t, printEgressEntries(&out, "json", []egressEntry{}, ""))
+	assert.JSONEq(t, `[]`, out.String())
+	out.Reset()
+	rs := &networkv1beta.EgressRuleset{
+		Tag: "ci", Description: "CI services", Aliases: []string{"build", "test"},
+		Rules: []*networkv1beta.EgressPolicySpec_Rule{{
+			Op:      networkv1beta.EgressPolicySpec_Rule_ALLOW,
+			Matcher: &networkv1beta.EgressPolicySpec_Matcher{MatchDomains: []string{"*.example.org", "example.org"}},
+		}},
+	}
+	assert.NoError(t, printEgressRuleset(&out, "plain", rs))
+	assert.Contains(t, out.String(), "build, test")
+	assert.Contains(t, out.String(), "ALLOW")
+	assert.Contains(t, out.String(), "*.example.org, example.org")
+	out.Reset()
+	assert.NoError(t, printEgressRuleset(&out, "json", rs))
+	assert.JSONEq(t, `{"tag":"ci","aliases":["build","test"],"description":"CI services","rules":[{"op":"ALLOW","matcher":{"match_domains":["*.example.org","example.org"]}}]}`, out.String())
+}
 
 func TestEgressPolicyUpdateUsesCurrentRevision(t *testing.T) {
 	specFile := filepath.Join(t.TempDir(), "policy.json")
@@ -237,6 +259,7 @@ func TestMarshalEgressPolicyRejectsNestedUnknownFields(t *testing.T) {
 }
 
 type fakeEgressPolicyClient struct {
+	networkv1betaconnect.UnimplementedEgressPolicyServiceHandler
 	t             *testing.T
 	updated       bool
 	currentPolicy *networkv1beta.EgressPolicy
