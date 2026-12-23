@@ -58,7 +58,7 @@ func run(ctx context.Context, p *provider.Provider[*postgres.DatabaseIntent]) er
 
 	exists, err := helpers.EnsureDatabase(ctx, cluster, p.Intent.Name, "")
 	if err != nil {
-		return fmt.Errorf("unable to create database %q: %w", p.Intent.Name, err)
+		return fmt.Errorf("unable to ensure database %q: %w", p.Intent.Name, err)
 	}
 
 	instance := &postgresclass.DatabaseInstance{

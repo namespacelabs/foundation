@@ -488,13 +488,12 @@ func EnsureDatabase(ctx context.Context, cluster postgres.ClusterInstance, name 
 }
 
 func existsDatabase(ctx context.Context, conn *pgx.Conn, name string) (bool, error) {
-	rows, err := conn.Query(ctx, "SELECT FROM pg_database WHERE datname = $1;", name)
-	if err != nil {
+	var exists bool
+	if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)", name).Scan(&exists); err != nil {
 		return false, fmt.Errorf("failed to check for database %q: %w", name, err)
 	}
-	defer rows.Close()
 
-	return rows.Next(), nil
+	return exists, nil
 }
 
 func connect(ctx context.Context, cluster postgres.ClusterInstance, db string) (*pgx.Conn, error) {
