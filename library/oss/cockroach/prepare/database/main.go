@@ -81,7 +81,7 @@ func run(ctx context.Context, p *provider.Provider[*cockroach.DatabaseIntent]) e
 
 	exists, err := helpers.EnsureDatabase(ctx, cluster, p.Intent.Name, sb.String())
 	if err != nil {
-		return fmt.Errorf("unable to create database %q: %w", p.Intent.Name, err)
+		return fmt.Errorf("unable to ensure database %q: %w", p.Intent.Name, err)
 	}
 
 	instance := &cockroachclass.DatabaseInstance{

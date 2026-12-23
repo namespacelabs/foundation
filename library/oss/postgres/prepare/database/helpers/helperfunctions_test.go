@@ -11,23 +11,25 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 	"gotest.tools/assert"
+	postgresclass "namespacelabs.dev/foundation/library/database/postgres"
 	"namespacelabs.dev/foundation/library/oss/postgres"
 	"namespacelabs.dev/foundation/library/oss/postgres/prepare/database/helpers"
 	"namespacelabs.dev/foundation/schema"
 	universepg "namespacelabs.dev/foundation/universe/db/postgres"
 )
 
-func TestCreateMissingIndexes(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
+func startPostgres(ctx context.Context, t *testing.T) *postgresclass.ClusterInstance {
+	t.Helper()
+
 	testcontainers.SkipIfProviderIsNotHealthy(t)
 	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        "postgres:17",
+			Image:        "postgres:17@sha256:156d40cfa063d6babb15d329a8e15b26a8d0690ebb6084c956084f3b025c3b30",
 			ExposedPorts: []string{"5432/tcp"},
 			Env: map[string]string{
 				"POSTGRES_USER":     "test",
@@ -44,7 +46,48 @@ func TestCreateMissingIndexes(t *testing.T) {
 	assert.NilError(t, err)
 	port, err := container.MappedPort(ctx, "5432/tcp")
 	assert.NilError(t, err)
-	db, err := universepg.NewDatabaseFromConnectionUri(ctx, nil, fmt.Sprintf("postgres://test:test@%s:%s/test?sslmode=disable", host, port.Port()), nil, "index-policy-test")
+	return &postgresclass.ClusterInstance{
+		Address:  fmt.Sprintf("%s:%s", host, port.Port()),
+		User:     "test",
+		Password: "test",
+		SslMode:  "disable",
+	}
+}
+
+func TestEnsureDatabase(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	cluster := startPostgres(ctx, t)
+	db, err := pgx.Connect(ctx, postgres.ConnectionUri(cluster, "postgres"))
+	assert.NilError(t, err)
+	t.Cleanup(func() { assert.NilError(t, db.Close(context.Background())) })
+
+	exists, err := helpers.EnsureDatabase(ctx, cluster, "provisioned", "")
+	assert.NilError(t, err)
+	assert.Assert(t, !exists)
+	exists, err = helpers.EnsureDatabase(ctx, cluster, "provisioned", "")
+	assert.NilError(t, err)
+	assert.Assert(t, exists)
+
+	_, err = db.Exec(ctx, "CREATE ROLE provisioner LOGIN CREATEDB PASSWORD 'test'; REVOKE SELECT ON pg_catalog.pg_database FROM PUBLIC")
+	assert.NilError(t, err)
+	cluster.User = "provisioner"
+	_, err = helpers.EnsureDatabase(ctx, cluster, "must_not_be_created", "")
+	var pgerr *pgconn.PgError
+	assert.Assert(t, errors.As(err, &pgerr), "expected a PostgreSQL error, got %v", err)
+	assert.Equal(t, pgerr.Code, "42501")
+	assert.ErrorContains(t, err, "pg_database")
+	assert.NilError(t, db.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'must_not_be_created')").Scan(&exists))
+	assert.Assert(t, !exists, "a failed existence check must not create a database")
+}
+
+func TestCreateMissingIndexes(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	cluster := startPostgres(ctx, t)
+	db, err := universepg.NewDatabaseFromConnectionUri(ctx, nil, postgres.ConnectionUri(cluster, "test"), nil, "index-policy-test")
 	assert.NilError(t, err)
 	t.Cleanup(func() { assert.NilError(t, db.Close()) })
 
