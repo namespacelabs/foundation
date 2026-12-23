@@ -368,6 +368,13 @@ func printQueueDetails(ctx context.Context, header string, queue *buildkitepb.Bu
 		fmt.Fprintf(stdout, "\nProtected Environment Variables: %s\n", strings.Join(protected, ", "))
 	}
 
+	if mode := settings.GetCheckoutSettings().GetOverrideMode(); mode != buildkitepb.CheckoutSettings_OVERRIDE_MODE_UNSPECIFIED {
+		fmt.Fprintf(stdout, "\nCheckout Override Mode: %s\n", strings.TrimPrefix(mode.String(), "OVERRIDE_MODE_"))
+	}
+	if verification := settings.GetCheckoutSettings().GetCommitVerification(); verification != buildkitepb.CheckoutSettings_COMMIT_VERIFICATION_UNSPECIFIED {
+		fmt.Fprintf(stdout, "\nCommit Verification: %s\n", strings.TrimPrefix(verification.String(), "COMMIT_VERIFICATION_"))
+	}
+
 	if otel := settings.GetOpenTelemetrySettings(); otel != nil && proto.Size(otel) > 0 {
 		fmt.Fprintf(stdout, "\nOpenTelemetry:\n")
 		fmt.Fprintf(stdout, "  Endpoint:    %s\n", orDash(otel.GetOtlpEndpoint()))
