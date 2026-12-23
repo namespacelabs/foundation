@@ -14,6 +14,7 @@ import (
 
 	"github.com/cenkalti/backoff/v4"
 	"github.com/jackc/pgx/v5"
+	zerologlog "github.com/rs/zerolog/log"
 	"namespacelabs.dev/foundation/library/oss/postgres"
 	universepg "namespacelabs.dev/foundation/universe/db/postgres"
 )
@@ -453,18 +454,34 @@ func applyWithRetry(ctx context.Context, db *universepg.DB, sql string) error {
 }
 
 func EnsureDatabase(ctx context.Context, cluster postgres.ClusterInstance, name string, extraArgs string) (bool, error) {
-	// Postgres needs a database to connect to so we pin one that is guaranteed to exist.
-	postgresConn, err := connect(ctx, cluster, "postgres")
-	if err != nil {
-		return false, err
-	}
-	defer func() {
-		if err := postgresConn.Close(ctx); err != nil {
-			log.Printf("unable to close database connection: %v", err)
-		}
-	}()
+	ctx, cancel := context.WithTimeout(ctx, connTimeout)
+	defer cancel()
 
-	exists, err := existsDatabase(ctx, postgresConn, name)
+	return backoff.RetryNotifyWithData(func() (bool, error) {
+		// Postgres needs a database to connect to so we pin one that is guaranteed to exist.
+		conn, err := connect(ctx, cluster, "postgres")
+		if err != nil {
+			return false, backoff.Permanent(err)
+		}
+		defer func() {
+			if err := conn.Close(ctx); err != nil {
+				log.Printf("unable to close database connection: %v", err)
+			}
+		}()
+
+		// A lost connection leaves the result unknown; reconnect and check before attempting creation again.
+		exists, err := ensureDatabase(ctx, conn, name, extraArgs)
+		if err != nil && !conn.IsClosed() {
+			return false, backoff.Permanent(err)
+		}
+		return exists, err
+	}, backoff.WithContext(backoff.NewConstantBackOff(connBackoff), ctx), func(err error, delay time.Duration) {
+		zerologlog.Warn().Err(err).Str("database", name).Dur("retry_after", delay).Msg("retrying database provisioning after connection loss")
+	})
+}
+
+func ensureDatabase(ctx context.Context, conn *pgx.Conn, name string, extraArgs string) (bool, error) {
+	exists, err := existsDatabase(ctx, conn, name)
 	if err != nil {
 		return false, err
 	}
@@ -479,7 +496,7 @@ func EnsureDatabase(ctx context.Context, cluster postgres.ClusterInstance, name 
 			return false, fmt.Errorf("invalid database name: %s", name)
 		}
 
-		if _, err := postgresConn.Exec(ctx, fmt.Sprintf("CREATE DATABASE \"%s\" %s;", name, extraArgs)); err != nil {
+		if _, err := conn.Exec(ctx, fmt.Sprintf("CREATE DATABASE \"%s\" %s;", name, extraArgs)); err != nil {
 			return false, fmt.Errorf("failed to create database %q: %w", name, err)
 		}
 	}
@@ -488,13 +505,13 @@ func EnsureDatabase(ctx context.Context, cluster postgres.ClusterInstance, name 
 }
 
 func existsDatabase(ctx context.Context, conn *pgx.Conn, name string) (bool, error) {
-	rows, err := conn.Query(ctx, "SELECT FROM pg_database WHERE datname = $1;", name)
+	var exists bool
+	err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_database WHERE datname = $1);", name).Scan(&exists)
 	if err != nil {
 		return false, fmt.Errorf("failed to check for database %q: %w", name, err)
 	}
-	defer rows.Close()
 
-	return rows.Next(), nil
+	return exists, nil
 }
 
 func connect(ctx context.Context, cluster postgres.ClusterInstance, db string) (*pgx.Conn, error) {
