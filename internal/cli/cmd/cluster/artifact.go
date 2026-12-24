@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/spf13/pflag"
 	"golang.org/x/term"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"namespacelabs.dev/foundation/internal/cli/fncobra"
@@ -62,8 +64,31 @@ func NewArtifactCmd() *cobra.Command {
 	return cmd
 }
 
+type artifactReadHint string
+
+func (h *artifactReadHint) Set(value string) error {
+	switch hint := strings.ToUpper(value); hint {
+	case "READ_ONCE", "READ_MANY_TIMES":
+		*h = artifactReadHint(hint)
+		return nil
+	default:
+		return fmt.Errorf("expected read_once or read_many_times")
+	}
+}
+
+func (h artifactReadHint) Type() string   { return "string" }
+func (h artifactReadHint) String() string { return string(h) }
+
+func withArtifactReadHint(ctx context.Context, hint artifactReadHint) context.Context {
+	if hint == "" {
+		return ctx
+	}
+	return metadata.AppendToOutgoingContext(ctx, "x-namespace-experimental-read-hint", hint.String())
+}
+
 func newArtifactUploadCmd() *cobra.Command {
 	var namespace string
+	var readHint artifactReadHint
 	var expirationDur time.Duration
 	var pack string
 
@@ -74,6 +99,7 @@ func newArtifactUploadCmd() *cobra.Command {
 		Args:  cobra.RangeArgs(1, 2),
 	}).WithFlags(func(flags *pflag.FlagSet) {
 		flags.StringVar(&namespace, "namespace", mainArtifactNamespace, "Target namespace of the artifact.")
+		flags.Var(&readHint, "experimental_read_hint", "Default expected reuse for this version: read_once or read_many_times.")
 		fncobra.DurationVar(flags, &expirationDur, "expires_in", 0, "If set, sets the artifact's expiration into the specified future.")
 		flags.StringVar(&pack, "pack", "", "A glob pattern to select files to zip and upload.")
 	}).DoWithArgs(func(ctx context.Context, args []string) error {
@@ -142,7 +168,7 @@ func newArtifactUploadCmd() *cobra.Command {
 		}
 
 		start := time.Now()
-		if _, err := storage.UploadArtifactWithOpts(ctx, cli, namespace, dest, uploadFile, opts); err != nil {
+		if _, err := storage.UploadArtifactWithOpts(withArtifactReadHint(ctx, readHint), cli, namespace, dest, uploadFile, opts); err != nil {
 			return err
 		}
 
@@ -431,6 +457,7 @@ applied first and --ensure_minimum then acts as a lower bound on the result.`,
 
 func newArtifactDownloadCmd() *cobra.Command {
 	var namespace string
+	var readHint artifactReadHint
 	var resume, unpack bool
 
 	return fncobra.Cmd(&cobra.Command{
@@ -440,6 +467,7 @@ func newArtifactDownloadCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(2),
 	}).WithFlags(func(flags *pflag.FlagSet) {
 		flags.StringVar(&namespace, "namespace", mainArtifactNamespace, "Namespace of the artifact.")
+		flags.Var(&readHint, "experimental_read_hint", "Override expected reuse for this download only: read_once or read_many_times.")
 		flags.BoolVar(&resume, "resume", false, "Enable resumable downloads with persistent state file.")
 		flags.BoolVar(&unpack, "unpack", false, "Unpack the downloaded artifact (assumed to be a zip) into the destination directory.")
 	}).DoWithArgs(func(ctx context.Context, args []string) error {
@@ -471,7 +499,7 @@ func newArtifactDownloadCmd() *cobra.Command {
 		}
 
 		start := time.Now()
-		if err := downloader.DownloadArtifact(ctx, cli, namespace, src, downloadTo, downloader.Options{Resume: resume}); err != nil {
+		if err := downloader.DownloadArtifact(withArtifactReadHint(ctx, readHint), cli, namespace, src, downloadTo, downloader.Options{Resume: resume}); err != nil {
 			if status.Code(err) == codes.NotFound {
 				return fnerrors.Newf("%s not found in namespace %q", src, namespace)
 			}
