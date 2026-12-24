@@ -6,22 +6,20 @@ package cluster
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
 	"github.com/gorilla/websocket"
 	"github.com/jpillora/chisel/share/cnet"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
-	"google.golang.org/protobuf/types/known/structpb"
 	"namespacelabs.dev/foundation/internal/auth"
 	"namespacelabs.dev/foundation/internal/fnapi"
 	"namespacelabs.dev/foundation/internal/fnerrors"
@@ -29,114 +27,7 @@ import (
 	"namespacelabs.dev/foundation/std/tasks"
 )
 
-func TestSSHSidecarRejectsAmbiguousTargets(t *testing.T) {
-	for _, tc := range []struct {
-		args []string
-		want string
-	}{
-		{[]string{"--sidecar="}, "--sidecar requires a name"},
-		{[]string{"--sidecar", "router", "--container_name", "app"}, "container_name"},
-		{[]string{"--sidecar", "router", "--user", "alice"}, "user"},
-		{[]string{"--sidecar", "router", "--oneshot"}, "oneshot"},
-		{[]string{"--sidecar", "router", "--unique_tag", "test"}, "unique_tag"},
-	} {
-		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
-			cmd := NewSshCmd()
-			cmd.SilenceUsage, cmd.SilenceErrors = true, true
-			cmd.SetArgs(append(tc.args, "instance"))
-			ctx, cancel := context.WithCancel(t.Context())
-			cancel()
-			assert.ErrorContains(t, cmd.ExecuteContext(ctx), tc.want)
-		})
-	}
-}
-
-func startCertificateIssuer(t *testing.T) (context.Context, ssh.Signer) {
-	t.Helper()
-	key, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
-	if !assert.NoError(t, err) {
-		t.FailNow()
-	}
-	ca, err := ssh.NewSignerFromKey(key)
-	if !assert.NoError(t, err) {
-		t.FailNow()
-	}
-
-	const procedure = "/namespace.cloud.compute.v1beta.ComputeService/SignSSHCertificate"
-	mux := http.NewServeMux()
-	mux.Handle(procedure, connect.NewUnaryHandler(procedure, func(ctx context.Context, req *connect.Request[structpb.Struct]) (*connect.Response[structpb.Struct], error) {
-		assert.Equal(t, "Bearer nsrt_test", req.Header().Get("Authorization"))
-		fields := req.Msg.Fields
-		assert.Len(t, fields, 3)
-		assert.Equal(t, "instance", fields["instance_id"].GetStringValue())
-		pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(fields["public_key"].GetStringValue()))
-		if err != nil {
-			return nil, err
-		}
-		assert.Equal(t, ssh.KeyAlgoMLDSA44Ed25519, pub.Type())
-		target := fields["sidecar"].GetStringValue()
-		if target != "unsigned" {
-			principal := "guest"
-			if target == "router" {
-				principal = "sidecar:router"
-			}
-			now := time.Now()
-			cert := &ssh.Certificate{
-				Key: pub, CertType: ssh.UserCert, ValidPrincipals: []string{principal},
-				ValidAfter: uint64(now.Unix()), ValidBefore: uint64(now.Add(time.Minute).Unix()),
-			}
-			if err := cert.SignCert(rand.Reader, ca); err != nil {
-				return nil, err
-			}
-			pub = cert
-		}
-		resp, err := structpb.NewStruct(map[string]any{"certificate": string(ssh.MarshalAuthorizedKey(pub))})
-		return connect.NewResponse(resp), err
-	}))
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	t.Setenv("NSC_ENDPOINT", server.URL)
-	path := filepath.Join(t.TempDir(), "token.json")
-	if !assert.NoError(t, os.WriteFile(path, []byte(`{"bearer_token":"nsrt_test"}`), 0600)) {
-		t.FailNow()
-	}
-	token, err := auth.LoadTokenFromPath(t.Context(), nil, path, time.Now())
-	if !assert.NoError(t, err) {
-		t.FailNow()
-	}
-	return fnapi.WithToken(t.Context(), token), ca
-}
-
-func TestSSHCertificate(t *testing.T) {
-	ctx, _ := startCertificateIssuer(t)
-	instance := &api.KubernetesCluster{ClusterId: "instance"}
-	var previous string
-	for _, tc := range []struct{ sidecar, purpose string }{{"router", "sidecar:router"}, {"router", "sidecar:router"}, {"", "guest"}} {
-		signer, err := certificateSigner(ctx, instance, tc.sidecar)
-		if !assert.NoError(t, err) || !assert.IsType(t, &ssh.Certificate{}, signer.PublicKey()) {
-			return
-		}
-		cert := signer.PublicKey().(*ssh.Certificate)
-		assert.NoError(t, (&ssh.CertChecker{}).CheckCert(tc.purpose, cert))
-		assert.NotEqual(t, previous, ssh.FingerprintSHA256(cert.Key))
-		previous = ssh.FingerprintSHA256(cert.Key)
-		challenge := []byte("challenge")
-		sig, err := signer.Sign(rand.Reader, challenge)
-		if !assert.NoError(t, err) {
-			return
-		}
-		assert.NoError(t, cert.Verify(challenge, sig))
-	}
-
-	// The issuer chooses the principal; only the destination checks it.
-	_, err := certificateSigner(ctx, instance, "other")
-	assert.NoError(t, err)
-	err = InlineSsh(ctx, instance, InlineSshOpts{Sidecar: "unsigned", DisablePty: true}, nil)
-	assert.ErrorContains(t, err, "expected an SSH user certificate")
-}
-
 func TestInlineSshExitStatus(t *testing.T) {
-	base, ca := startCertificateIssuer(t)
 	for _, tt := range []struct {
 		name    string
 		status  uint32
@@ -156,14 +47,14 @@ func TestInlineSshExitStatus(t *testing.T) {
 		{name: "missing status", missing: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			key, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+			_, key, err := ed25519.GenerateKey(rand.Reader)
 			require.NoError(t, err)
 			signer, err := ssh.NewSignerFromKey(key)
 			require.NoError(t, err)
-			checker := ssh.CertChecker{IsUserAuthority: func(k ssh.PublicKey) bool {
-				return ssh.FingerprintSHA256(k) == ssh.FingerprintSHA256(ca.PublicKey())
-			}}
-			config := &ssh.ServerConfig{PublicKeyCallback: checker.Authenticate}
+			privateKey, err := ssh.MarshalPrivateKey(key, "")
+			require.NoError(t, err)
+
+			config := &ssh.ServerConfig{NoClientAuth: true}
 			config.AddHostKey(signer)
 			done := make(chan struct{})
 			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -212,11 +103,14 @@ func TestInlineSshExitStatus(t *testing.T) {
 			}))
 			defer gateway.Close()
 
-			ctx, cancel := context.WithTimeout(base, 10*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			ctx = tasks.WithSink(ctx, tasks.NullSink())
+			ctx = fnapi.WithToken(ctx, &auth.Token{ReIssue: func(context.Context, *auth.Token, time.Duration) (string, error) {
+				return "test-token", nil
+			}})
 			instance := &api.KubernetesCluster{
-				ClusterId: "instance",
+				SshPrivateKey: pem.EncodeToMemory(privateKey),
 				ServiceState: []*api.Cluster_ServiceState{{
 					Name: "ssh", Status: "READY", Endpoint: "ws" + strings.TrimPrefix(gateway.URL, "http"),
 				}},
@@ -225,7 +119,7 @@ func TestInlineSshExitStatus(t *testing.T) {
 			if tt.shell {
 				args = nil
 			}
-			err = InlineSsh(ctx, instance, InlineSshOpts{User: "guest", DisablePty: true}, args)
+			err = InlineSsh(ctx, instance, InlineSshOpts{DisablePty: true}, args)
 			select {
 			case <-done:
 			case <-ctx.Done():

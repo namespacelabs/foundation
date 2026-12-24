@@ -35,7 +35,6 @@ import (
 )
 
 type API struct {
-	SignSSHCertificate          fnapi.Call[SignSSHCertificateRequest]
 	CreateInstance              fnapi.Call[CreateInstanceRequest]
 	GetKubernetesCluster        fnapi.Call[GetKubernetesClusterRequest]
 	EnsureKubernetesCluster     fnapi.Call[EnsureKubernetesClusterRequest]
@@ -61,11 +60,6 @@ var (
 
 func MakeAPI() API {
 	return API{
-		SignSSHCertificate: fnapi.Call[SignSSHCertificateRequest]{
-			IssueBearerToken: fnapi.IssueBearerToken,
-			Method:           "namespace.cloud.compute.v1beta.ComputeService/SignSSHCertificate",
-		},
-
 		CreateInstance: fnapi.Call[CreateInstanceRequest]{
 			IssueBearerToken: fnapi.IssueBearerToken,
 			Method:           "namespace.private.compute.InstanceService/CreateInstance",

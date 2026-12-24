@@ -16,16 +16,6 @@ type Permission struct {
 	Actions      []string `json:"actions,omitempty"`
 }
 
-type SignSSHCertificateRequest struct {
-	InstanceId string `json:"instance_id"`
-	Sidecar    string `json:"sidecar"`
-	PublicKey  string `json:"public_key"`
-}
-
-type SignSSHCertificateResponse struct {
-	Certificate string `json:"certificate"`
-}
-
 type CreateInstanceRequest struct {
 	RegionSelection               *CreateInstanceRequest_RegionSelection `json:"region_selection,omitempty"`
 	UniqueTag                     string                                 `json:"unique_tag,omitempty"`
