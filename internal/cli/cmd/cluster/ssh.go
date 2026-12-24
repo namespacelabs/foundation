@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -53,15 +52,8 @@ func NewSshCmd() *cobra.Command {
 	cmd.Flags().MarkHidden("user")
 
 	container := cmd.Flags().String("container_name", "", "The name of the container to SSH to. If no container is specified, ssh to the instance environment.")
-	sidecar := cmd.Flags().String("sidecar", "", "Connect to a named instance sidecar, e.g. router.")
-	cmd.MarkFlagsMutuallyExclusive("sidecar", "container_name", "user")
-	cmd.MarkFlagsMutuallyExclusive("sidecar", "oneshot")
-	cmd.MarkFlagsMutuallyExclusive("sidecar", "unique_tag")
 
 	cmd.RunE = fncobra.RunE(func(ctx context.Context, args []string) error {
-		if cmd.Flags().Changed("sidecar") && strings.TrimSpace(*sidecar) == "" {
-			return errors.New("--sidecar requires a name")
-		}
 		if *forcePty && *disablePty {
 			return errors.New("Can not use -t and -T")
 		}
@@ -72,7 +64,6 @@ func NewSshCmd() *cobra.Command {
 			ForcePty:        *forcePty,
 			DisablePty:      *disablePty,
 			ContainerName:   *container,
-			Sidecar:         *sidecar,
 		}
 
 		if *tag != "" {
@@ -186,10 +177,6 @@ func withSsh(ctx context.Context, connect ConnectSshFunc, user string, callback 
 		HostKeyCallback: ssh.HostKeyCallback(func(hostname string, remote net.Addr, key ssh.PublicKey) error { return nil }),
 	}
 
-	if bits.Signer.PublicKey().Type() == ssh.CertAlgoMLDSA44Ed25519 {
-		config.HostKeyAlgorithms = []string{ssh.KeyAlgoMLDSA44Ed25519}
-		config.KeyExchanges = []string{ssh.KeyExchangeMLKEM768X25519}
-	}
 	c, chans, reqs, err := ssh.NewClientConn(bits.Conn, bits.Conn.RemoteAddr().String(), config)
 	if err != nil {
 		return err
@@ -207,41 +194,6 @@ type InlineSshOpts struct {
 	ForcePty        bool
 	DisablePty      bool
 	ContainerName   string
-	Sidecar         string
-}
-
-func certificateSigner(ctx context.Context, cluster *api.KubernetesCluster, sidecar string) (ssh.Signer, error) {
-	key, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
-	if err != nil {
-		return nil, err
-	}
-	signer, err := ssh.NewSignerFromKey(key)
-	if err != nil {
-		return nil, err
-	}
-
-	req := api.SignSSHCertificateRequest{
-		InstanceId: cluster.ClusterId,
-		Sidecar:    sidecar,
-		PublicKey:  string(ssh.MarshalAuthorizedKey(signer.PublicKey())),
-	}
-	var resp api.SignSSHCertificateResponse
-	if err := api.Methods.SignSSHCertificate.Do(ctx, req, api.MaybeEndpoint(cluster.ApiEndpoint), fnapi.DecodeJSONResponse(&resp)); err != nil {
-		return nil, err
-	}
-
-	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(resp.Certificate))
-	if err != nil {
-		return nil, fmt.Errorf("parsing SSH certificate: %w", err)
-	}
-	cert, ok := pub.(*ssh.Certificate)
-	if !ok || cert.CertType != ssh.UserCert {
-		return nil, errors.New("expected an SSH user certificate")
-	}
-	if cert.SignatureKey.Type() != ssh.KeyAlgoMLDSA44Ed25519 {
-		return nil, errors.New("expected a hybrid ML-DSA-44/Ed25519 SSH certificate authority")
-	}
-	return ssh.NewCertSigner(cert, signer)
 }
 
 func InlineSsh(ctx context.Context, cluster *api.KubernetesCluster, opts InlineSshOpts, args []string) error {
@@ -265,33 +217,18 @@ func InlineSsh(ctx context.Context, cluster *api.KubernetesCluster, opts InlineS
 	}
 
 	connect := func(ctx context.Context, user string) (ConnectBits, error) {
-		if opts.Sidecar != "" {
-			token, err := fnapi.FetchToken(ctx)
-			if err != nil {
-				return ConnectBits{}, err
-			}
-			signer, err := certificateSigner(fnapi.WithToken(ctx, token), cluster, opts.Sidecar)
-			if err != nil {
-				return ConnectBits{}, fmt.Errorf("obtaining SSH certificate for sidecar %q: %w", opts.Sidecar, err)
-			}
-			conn, err := api.DialHostedServiceWithToken(ctx, token, cluster, "ssh-sidecar", url.Values{"name": {opts.Sidecar}})
-			if err != nil {
-				return ConnectBits{}, fmt.Errorf("connecting to sidecar %q: %w", opts.Sidecar, err)
-			}
-			return ConnectBits{Conn: conn, Signer: signer, Username: "root"}, nil
-		}
-
 		sshSvc := api.ClusterService(cluster, "ssh")
 		if sshSvc == nil || sshSvc.Endpoint == "" {
 			return ConnectBits{}, fnerrors.Newf("instance does not have ssh")
 		}
+
 		if sshSvc.Status != "READY" {
 			return ConnectBits{}, fnerrors.Newf("expected ssh to be READY, saw %q", sshSvc.Status)
 		}
 
-		signer, err := certificateSigner(ctx, cluster, "")
+		signer, err := ssh.ParsePrivateKey(cluster.SshPrivateKey)
 		if err != nil {
-			return ConnectBits{}, fmt.Errorf("obtaining guest SSH certificate: %w", err)
+			return ConnectBits{}, err
 		}
 
 		peerConn, err := api.DialEndpoint(ctx, sshSvc.Endpoint)
