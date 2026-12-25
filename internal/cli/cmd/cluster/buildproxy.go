@@ -24,7 +24,6 @@ import (
 	"namespacelabs.dev/foundation/framework/rpcerrors/multierr"
 	"namespacelabs.dev/foundation/internal/console"
 	"namespacelabs.dev/foundation/internal/files"
-	"namespacelabs.dev/foundation/internal/fnapi"
 	"namespacelabs.dev/foundation/internal/providers/nscloud/api"
 	"namespacelabs.dev/foundation/internal/workspace/dirs"
 	"namespacelabs.dev/foundation/std/tasks"
@@ -376,7 +375,7 @@ func runBuildProxyWithRegistry(ctx context.Context, platform api.BuildPlatform, 
 		return nil, err
 	}
 
-	token, err := fnapi.IssueToken(ctx, 8*time.Hour)
+	creds, err := api.RegistryCreds(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -385,8 +384,8 @@ func runBuildProxyWithRegistry(ctx context.Context, platform api.BuildPlatform, 
 		if reg != nil {
 			newConfig.AuthConfigs[reg.EndpointAddress] = types.AuthConfig{
 				ServerAddress: reg.EndpointAddress,
-				Username:      nscrRegistryUsername,
-				Password:      token,
+				Username:      creds.Username,
+				Password:      creds.Password,
 			}
 		}
 	}

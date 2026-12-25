@@ -286,15 +286,15 @@ func NewDockerCredHelperGetCmd(hidden bool) *cobra.Command {
 		registries := append(resp.ExtraRegistry, []*api.ImageRegistry{resp.NSCR}...)
 		for _, reg := range registries {
 			if reg != nil && regURL == reg.EndpointAddress {
-				token, err := fnapi.IssueToken(ctx, 8*time.Hour)
+				creds, err := api.RegistryCreds(ctx)
 				if err != nil {
 					return err
 				}
 
 				c := credHelperGetOutput{
 					ServerURL: reg.EndpointAddress,
-					Username:  dockerUsername,
-					Secret:    token,
+					Username:  creds.Username,
+					Secret:    creds.Password,
 				}
 
 				enc := json.NewEncoder(os.Stdout)
