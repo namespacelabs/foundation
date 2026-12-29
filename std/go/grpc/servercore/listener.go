@@ -23,6 +23,7 @@ import (
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/local"
 	"google.golang.org/grpc/health"
 	"google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/keepalive"
@@ -52,6 +53,9 @@ type HTTPOptions struct {
 }
 
 type ListenOpts struct {
+	// UnixSocket replaces the default and plaintext TCP listeners with local gRPC.
+	UnixSocket string
+
 	CreateListener             func(context.Context) (net.Listener, error)
 	CreateNamedListener        func(context.Context, string) (net.Listener, error)
 	CreatePlaintextListener    func(context.Context) (net.Listener, error)
@@ -105,12 +109,17 @@ func WithHTTPMux(httpMux *mux.Router, middleware ...mux.MiddlewareFunc) *mux.Rou
 }
 
 func Listen(ctx context.Context, opts ListenOpts, registerServices func(Server)) error {
+	unixSocket := opts.UnixSocket != ""
+	if unixSocket {
+		opts.CreateListener = MakeUnixListener(opts.UnixSocket)
+		opts.CreatePlaintextListener = nil
+	}
 	lis, err := opts.CreateListener(ctx)
 	if err != nil {
 		return err
 	}
 
-	m := cmux.New(lis)
+	defer lis.Close()
 
 	tlsConfig, err := getMtlsConfig()
 	if err != nil {
@@ -118,7 +127,14 @@ func Listen(ctx context.Context, opts ListenOpts, registerServices func(Server))
 	}
 
 	tlsOnly := gogrpc.ServerCreds != nil || grpcServerTLSOnly() && tlsConfig != nil
-	tlsL, httpL, anyL := matchDefaultListeners(m, tlsConfig != nil || gogrpc.ServerCreds != nil, tlsOnly, opts.CreateInternalHTTPListener == nil)
+	var m cmux.CMux
+	var tlsL, httpL, anyL net.Listener
+	if unixSocket {
+		anyL = lis
+	} else {
+		m = cmux.New(lis)
+		tlsL, httpL, anyL = matchDefaultListeners(m, tlsConfig != nil || gogrpc.ServerCreds != nil, tlsOnly, opts.CreateInternalHTTPListener == nil)
+	}
 	keepaliveOpts := []grpc.ServerOption{grpc.KeepaliveParams(keepalive.ServerParameters{
 		Time:              5 * time.Second,
 		Timeout:           20 * time.Second,
@@ -131,18 +147,21 @@ func Listen(ctx context.Context, opts ListenOpts, registerServices func(Server))
 	plaintextServerOpts = append(plaintextServerOpts, grpc.WaitForHandlers(true))
 	grpcopts := slices.Clone(plaintextServerOpts)
 	defaultServerOpts := slices.Clone(plaintextServerOpts)
-	if !tlsOnly && tlsConfig != nil {
+	if !unixSocket && !tlsOnly && tlsConfig != nil {
 		defaultServerOpts = append(orderedServerInterceptors(true), keepaliveOpts...)
 		defaultServerOpts = append(defaultServerOpts, grpc.WaitForHandlers(true))
 	}
 
 	if gogrpc.ServerCreds != nil {
 		grpcopts = append(grpcopts, grpc.Creds(gogrpc.ServerCreds))
-		defaultServerOpts = append(defaultServerOpts, grpc.Creds(gogrpc.ServerCreds))
 	}
 
-	if tlsOnly && tlsConfig != nil {
+	if unixSocket {
+		defaultServerOpts = append(defaultServerOpts, grpc.Creds(local.NewCredentials()))
+	} else if tlsOnly && tlsConfig != nil {
 		defaultServerOpts = append(defaultServerOpts, grpc.Creds(credentials.NewTLS(tlsConfig)))
+	} else if gogrpc.ServerCreds != nil {
+		defaultServerOpts = append(defaultServerOpts, grpc.Creds(gogrpc.ServerCreds))
 	}
 
 	defaultServer := grpc.NewServer(defaultServerOpts...)
@@ -156,7 +175,7 @@ func Listen(ctx context.Context, opts ListenOpts, registerServices func(Server))
 	}
 
 	var mtlsServer *grpc.Server
-	if !tlsOnly && tlsConfig != nil {
+	if !unixSocket && !tlsOnly && tlsConfig != nil {
 		mtlsServer = grpc.NewServer(append(slices.Clone(grpcopts), grpc.Creds(credentials.NewTLS(tlsConfig)))...)
 		serversByConfiguration[""] = append(serversByConfiguration[""], mtlsServer)
 	}
@@ -318,7 +337,9 @@ func Listen(ctx context.Context, opts ListenOpts, registerServices func(Server))
 		}
 	}
 
-	eg.Go(func() error { return ignoreClosure("grpc", m.Serve()) })
+	if m != nil {
+		eg.Go(func() error { return ignoreClosure("grpc", m.Serve()) })
+	}
 
 	for _, reg := range s.listeners {
 		ndx := slices.IndexFunc(rt.ListenerConfiguration, func(r *srt.RuntimeConfig_ListenerConfiguration) bool {

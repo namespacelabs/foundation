@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -27,6 +29,43 @@ import (
 	"namespacelabs.dev/foundation/std/go/core"
 	nsgrpc "namespacelabs.dev/foundation/std/go/grpc"
 )
+
+func TestUnixListenerRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "run", "grpc.sock")
+	listen := MakeUnixListener(path)
+	lis, err := listen(t.Context())
+	if !assert.NoError(t, err) {
+		return
+	}
+	defer lis.Close()
+	info, err := os.Stat(path)
+	if assert.NoError(t, err) {
+		assert.Equal(t, os.FileMode(0600), info.Mode().Perm())
+	}
+	_, err = listen(t.Context())
+	assert.Error(t, err)
+	conn, err := net.DialTimeout("unix", path, time.Second)
+	if assert.NoError(t, err) {
+		conn.Close()
+	}
+
+	// Leave the socket behind as if the process exited without cleanup.
+	lis.(*net.UnixListener).SetUnlinkOnClose(false)
+	assert.NoError(t, lis.Close())
+	assert.FileExists(t, path)
+	restarted, err := listen(t.Context())
+	if assert.NoError(t, err) {
+		assert.NoError(t, restarted.Close())
+		assert.NoFileExists(t, path)
+	}
+
+	assert.NoError(t, os.WriteFile(path, []byte("keep"), 0600))
+	_, err = listen(t.Context())
+	assert.Error(t, err)
+	data, err := os.ReadFile(path)
+	assert.NoError(t, err)
+	assert.Equal(t, "keep", string(data))
+}
 
 func TestMatchDefaultListeners(t *testing.T) {
 	for _, tc := range []struct {
