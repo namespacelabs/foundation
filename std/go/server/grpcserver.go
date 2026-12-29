@@ -21,6 +21,7 @@ import (
 var (
 	listenHostname   = flag.String("listen_hostname", "localhost", "Hostname to listen on.")
 	port             = flag.Int("grpcserver_port", 0, "Port to listen on.")
+	unixSocket       = flag.String("grpcserver_unix_socket", "", "Absolute socket path replacing both default gRPC TCP listeners. Use a private directory.")
 	plaintextPort    = flag.Int("grpcserver_plaintext_port", 0, "Port to listen for plaintext gRPC on.")
 	httpPort         = flag.Int("grpcserver_http_port", 0, "Port to listen HTTP on.")
 	internalHTTPPort = flag.Int("grpcserver_internal_http_port", 0, "Port to listen for internal HTTP health and metrics on.")
@@ -30,6 +31,7 @@ var (
 const drainTimeout = 30 * time.Second
 
 func ListenPort() int     { return *port }
+func UnixSocket() string  { return *unixSocket }
 func HTTPListenPort() int { return *httpPort }
 
 func InitializationDone() {
@@ -50,6 +52,7 @@ func Run(ctx context.Context, opts RunOpts) {
 
 func makeListenerOpts() servercore.ListenOpts {
 	opts := servercore.ListenOpts{
+		UnixSocket:     *unixSocket,
 		CreateListener: servercore.MakeTCPListener(*listenHostname, *port),
 		CreateNamedListener: func(ctx context.Context, name string) (net.Listener, error) {
 			rt, err := runtime.LoadRuntimeConfig()
