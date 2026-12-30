@@ -48,13 +48,16 @@ func NewLoginCmd() *cobra.Command {
 			stdout := console.Stdout(ctx)
 			fmt.Fprintf(stdout, "%s\n", aec.Bold.Apply("Login to Namespace"))
 
-			if openBrowser && openURL(res.LoginUrl) {
-				fmt.Fprintf(stdout, "Please complete the login flow in your browser.\n\n  %s\n", res.LoginUrl)
+			if openBrowser && openURL(res.LoginURL) {
+				fmt.Fprintf(stdout, "Please complete the login flow in your browser.\n\n  %s\n", res.LoginURL)
 			} else {
-				fmt.Fprintf(stdout, "In order to login, open the following URL in your browser:\n\n  %s\n", res.LoginUrl)
+				fmt.Fprintf(stdout, "In order to login, open the following URL in your browser:\n\n  %s\n", res.LoginURL)
+			}
+			if res.UserCode != "" {
+				fmt.Fprintf(stdout, "\nVerification code: %s\nOnly approve if the authorization page shows this exact code.\n", res.UserCode)
 			}
 
-			c, err := fnapi.CompleteTenantLogin(ctx, res.LoginId)
+			c, err := res.Wait(ctx)
 			if err != nil {
 				return err
 			}
