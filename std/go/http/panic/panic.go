@@ -17,7 +17,7 @@ func PanicIfPanic(h http.Handler) http.Handler {
 			if err := recover(); err != nil {
 				buf := make([]byte, 1<<20)
 				n := runtime.Stack(buf, true)
-				fmt.Fprintf(os.Stderr, "panic while handling http request: %s %s\n%v\n\n%s", r.Method, r.URL.String(), err, buf[:n])
+				fmt.Fprintf(os.Stderr, "panic while handling http request: %s %s\n%v\n\n%s", r.Method, r.URL.EscapedPath(), err, buf[:n])
 				os.Exit(7)
 			}
 		}()

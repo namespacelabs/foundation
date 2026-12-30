@@ -5,8 +5,10 @@
 package servercore
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -151,6 +153,27 @@ func TestGrpcServerTLSOnly(t *testing.T) {
 	if grpcServerTLSOnly() {
 		t.Fatal("TLS-only mode is enabled")
 	}
+}
+
+func TestHTTPAccessLogOmitsQuery(t *testing.T) {
+	var logs bytes.Buffer
+	previous := core.ZLog
+	core.ZLog = previous.Output(&logs)
+	t.Cleanup(func() { core.ZLog = previous })
+
+	m := NewHTTPMux()
+	m.PathPrefix("/").HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "test-value", r.URL.Query().Get("token"))
+		w.WriteHeader(http.StatusForbidden)
+	})
+	m.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/a%2Fb?token=test-value", nil))
+
+	var entry struct {
+		URL string `json:"url"`
+	}
+	assert.NoError(t, json.Unmarshal(logs.Bytes(), &entry))
+	assert.Equal(t, "/a%2Fb", entry.URL)
+	assert.NotContains(t, logs.String(), "test-value")
 }
 
 func TestRegisterHTTPServicesDoesNotExposeAdministrativeRoutes(t *testing.T) {
