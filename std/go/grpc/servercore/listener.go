@@ -95,7 +95,7 @@ func WithHTTPMux(httpMux *mux.Router, middleware ...mux.MiddlewareFunc) *mux.Rou
 			Str("method", r.Method).
 			Str("host", r.Host).
 			Str("remote_addr", r.RemoteAddr).
-			Stringer("url", r.URL).
+			Str("url", r.URL.EscapedPath()).
 			Int("status", status).
 			Int("size", size).
 			Dur("duration", duration)
