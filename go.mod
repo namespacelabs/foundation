@@ -13,7 +13,7 @@ require (
 	cuelang.org/go v0.10.0
 	filippo.io/age v1.2.1
 	github.com/agext/levenshtein v1.2.3
-	github.com/andybalholm/brotli v1.0.4
+	github.com/andybalholm/brotli v1.2.7
 	github.com/araddon/dateparse v0.0.0-20210429162001-6b43995a97de
 	github.com/aws/aws-sdk-go-v2 v1.42.0
 	github.com/aws/aws-sdk-go-v2/config v1.32.24
