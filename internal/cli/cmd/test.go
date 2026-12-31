@@ -332,6 +332,10 @@ func prepareContext(ctx context.Context, rocketShip bool, concurrentTests int32)
 
 	configs := &tasks.ThrottleConfigurations{}
 	configs.ThrottleConfiguration = append(configs.ThrottleConfiguration, tasks.BaseDefaultConfig()...)
+	// Bazel serializes commands for one output base. Queue builds before starting clients.
+	configs.ThrottleConfiguration = append(configs.ThrottleConfiguration, &tasks.ThrottleConfiguration{
+		Labels: map[string]string{"action": "bazel.build"}, Capacity: 1,
+	})
 	configs.ThrottleConfiguration = append(configs.ThrottleConfiguration, &tasks.ThrottleConfiguration{
 		Labels: map[string]string{"action": testing.TestRunAction}, Capacity: int32(concurrentTests),
 	})
