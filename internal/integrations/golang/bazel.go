@@ -51,9 +51,7 @@ func buildBazelImage(ctx context.Context, env pkggraph.SealedContext, workspaceA
 	if err != nil {
 		return nil, err
 	}
-	comp := &bazelCompilation{binary: bin, target: label, output: output}
-
-	layers := []oci.NamedLayer{oci.MakeLayer(fmt.Sprintf("go binary layer %s", bin.PackageName), comp)}
+	layers := []oci.NamedLayer{bazelBinaryLayer(bin, label, output)}
 	if bin.BinaryOnly {
 		return oci.MakeImageFromScratch(fmt.Sprintf("Go binary %s", bin.PackageName), layers...).Image(), nil
 	}
@@ -87,31 +85,44 @@ func rulesGoPlatform(p specs.Platform) (string, error) {
 	return fmt.Sprintf("@rules_go//go/toolchain:%s_%s", p.OS, p.Architecture), nil
 }
 
-type bazelCompilation struct {
-	binary GoBinary
-	target string
-	output compute.Computable[string]
+func bazelBinaryLayer(bin GoBinary, label string, output compute.Computable[string]) oci.NamedLayer {
+	name := fmt.Sprintf("go binary layer %s", bin.PackageName)
+	inputs := compute.Inputs().Computable("bazel", output).Str("binary", bin.BinaryName)
+	layer := compute.Map(tasks.Action("go.bazel-layer").Arg("target", label), inputs, compute.Output{}, func(ctx context.Context, deps compute.Resolved) (oci.Layer, error) {
+		result, ok := compute.GetDep(deps, output, "bazel")
+		if !ok || result.ActionID == "" {
+			return nil, fnerrors.InternalError("bazel: missing output action for %q", label)
+		}
+		comp := &bazelCompilation{binary: bin.BinaryName, target: label, output: result}
+		return compute.GetValue(ctx, oci.MakeLayer(name, comp).Layer())
+	})
+	return oci.MakeNamedLayer(name, layer)
+}
 
-	compute.LocalScoped[fs.FS]
+type bazelCompilation struct {
+	binary string
+	target string
+	output compute.ResultWithTimestamp[string]
+
+	compute.DoScoped[fs.FS]
 }
 
 func (c *bazelCompilation) Action() *tasks.ActionEvent {
-	return tasks.Action("go.build.binary.bazel").Arg("binary", c.binary.BinaryName).Arg("target", c.target)
+	return tasks.Action("go.build.binary.bazel").Arg("binary", c.binary).Arg("target", c.target)
 }
 
 func (c *bazelCompilation) Inputs() *compute.In {
-	return compute.Inputs().JSON("binary", c.binary).Computable("bazel", c.output)
+	// Bazel can overwrite an output path. Share only consumers of the same resolved action and tar entry.
+	return compute.Inputs().Stringer("bazel", c.output.ActionID).Str("binary", c.binary)
 }
 
-func (c *bazelCompilation) Compute(ctx context.Context, deps compute.Resolved) (fs.FS, error) {
-	source := compute.MustGetDepValue(deps, c.output, "bazel")
-
+func (c *bazelCompilation) Compute(ctx context.Context, _ compute.Resolved) (fs.FS, error) {
 	targetDir, err := dirs.CreateUserTempDir("bazel", "build")
 	if err != nil {
 		return nil, err
 	}
-	destination := filepath.Join(targetDir, c.binary.BinaryName)
-	if err := copyExecutable(source, destination); err != nil {
+	destination := filepath.Join(targetDir, c.binary)
+	if err := copyExecutable(c.output.Value, destination); err != nil {
 		return nil, fnerrors.Newf("bazel: failed to copy output: %w", err)
 	}
 

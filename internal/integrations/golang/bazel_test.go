@@ -5,13 +5,61 @@
 package golang
 
 import (
+	"archive/tar"
+	"context"
+	"io"
+	"os"
+	"path/filepath"
 	"testing"
 
 	specs "github.com/opencontainers/image-spec/specs-go/v1"
 	"gotest.tools/assert"
+	"namespacelabs.dev/foundation/internal/compute"
 	"namespacelabs.dev/foundation/schema"
 	"namespacelabs.dev/foundation/std/pkggraph"
+	"namespacelabs.dev/foundation/std/tasks"
 )
+
+func TestBazelBinaryLayerSharing(t *testing.T) {
+	ctx := tasks.WithSink(t.Context(), tasks.NullSink())
+	output := func(contents string) compute.Computable[string] {
+		path := filepath.Join(t.TempDir(), "tool")
+		assert.NilError(t, os.WriteFile(path, []byte(contents), 0755))
+		return compute.Inline(tasks.Action("output"), func(context.Context) (string, error) { return path, nil })
+	}
+	first, second := output("first"), output("second")
+	bin := GoBinary{BinaryName: "tool"}
+	assert.NilError(t, compute.Do(ctx, func(ctx context.Context) error {
+		layers, err := compute.GetValue(ctx, compute.Collect(tasks.Action("layers"),
+			bazelBinaryLayer(bin, "//:tool", first).Layer(),
+			bazelBinaryLayer(bin, "//:tool", first).Layer(),
+			bazelBinaryLayer(GoBinary{BinaryName: "alias"}, "//:tool", first).Layer(),
+			bazelBinaryLayer(bin, "//:tool", second).Layer()))
+		if err != nil {
+			return err
+		}
+		assert.Check(t, layers[0].Value == layers[1].Value, "packaged the same output twice")
+		for i, want := range []struct{ name, contents string }{{"tool", "first"}, {"tool", "first"}, {"alias", "first"}, {"tool", "second"}} {
+			r, err := layers[i].Value.Uncompressed()
+			if err != nil {
+				return err
+			}
+			defer r.Close()
+			tr := tar.NewReader(r)
+			h, err := tr.Next()
+			if err != nil {
+				return err
+			}
+			assert.Check(t, h.Name == want.name)
+			data, err := io.ReadAll(tr)
+			if err != nil {
+				return err
+			}
+			assert.Check(t, string(data) == want.contents)
+		}
+		return nil
+	}))
+}
 
 func TestBazelTarget(t *testing.T) {
 	target, err := bazelTarget(GoBinary{BazelPackagePath: "global/server/iam"})
