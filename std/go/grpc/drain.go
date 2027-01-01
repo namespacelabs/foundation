@@ -15,8 +15,9 @@ var (
 	DrainFunc        func()
 	DrainFuncsByName = map[string]func(){}
 
-	lameduckMu      sync.Mutex
-	lameduckStarted bool
+	shutdown      = hookPhase{name: "shutdown"}
+	shutdownFuncs = map[string]func(){}
+	lameduck      = hookPhase{name: "lameduck"}
 
 	// LameduckFuncsByName are invoked after MarkShutdownStarted and before any
 	// drain function. Their purpose is to signal to clients that the server is
@@ -46,8 +47,20 @@ func SetNamedDrainFunc(name string, f func()) {
 	DrainFuncsByName[name] = f
 }
 
+// SetNamedShutdownFunc registers a callback to stop admitting background work
+// when readiness fails, before propagation. Callbacks must return promptly and
+// leave listeners open. Late registrations run immediately.
+func SetNamedShutdownFunc(name string, f func()) {
+	shutdown.register(shutdownFuncs, name, f)
+}
+
+// BeginShutdown returns the shutdown callbacks once, before readiness propagation.
+func BeginShutdown() map[string]func() {
+	return shutdown.begin(shutdownFuncs)
+}
+
 // SetNamedLameduckFunc registers a lameduck function that runs after
-// MarkShutdownStarted and before any drain function. Lameduck functions
+// readiness propagation and before any drain function. Lameduck functions
 // signal to clients that the server is going away (typically by triggering
 // HTTP/2 GOAWAY) and should return quickly.
 //
@@ -55,36 +68,46 @@ func SetNamedDrainFunc(name string, f func()) {
 // Listen (e.g. by the foundation framework itself once the http server has
 // been constructed).
 func SetNamedLameduckFunc(name string, f func()) {
-	lameduckMu.Lock()
-	if _, ok := LameduckFuncsByName[name]; ok {
-		lameduckMu.Unlock()
-		panic("lameduck func was already set")
+	lameduck.register(LameduckFuncsByName, name, f)
+}
+
+// BeginLameduck returns the lameduck callbacks once, after readiness propagation.
+func BeginLameduck() map[string]func() {
+	return lameduck.begin(LameduckFuncsByName)
+}
+
+type hookPhase struct {
+	name    string
+	mu      sync.Mutex
+	started bool
+}
+
+func (p *hookPhase) register(funcs map[string]func(), name string, f func()) {
+	p.mu.Lock()
+	if _, ok := funcs[name]; ok {
+		p.mu.Unlock()
+		panic(p.name + " func was already set")
 	}
 
-	LameduckFuncsByName[name] = f
-	runNow := lameduckStarted
-	lameduckMu.Unlock()
+	funcs[name] = f
+	runNow := p.started
+	p.mu.Unlock()
 
-	// Listener handlers may finish initialization concurrently with signal
-	// handling. If lameduck has already started, run newly registered hooks
-	// immediately so the listener cannot miss the shutdown phase.
+	// Registrations racing the snapshot either appear in it or run here.
 	if runNow {
-		core.ZLog.Info().Str("name", name).Msg("running late lameduck func")
+		core.ZLog.Info().Str("name", name).Msgf("running late %s func", p.name)
 		f()
 	}
 }
 
-// BeginLameduck marks the start of the lameduck phase and returns a stable
-// snapshot of the registered functions. Functions registered after this call
-// are invoked immediately by SetNamedLameduckFunc.
-func BeginLameduck() map[string]func() {
-	lameduckMu.Lock()
-	defer lameduckMu.Unlock()
+func (p *hookPhase) begin(funcs map[string]func()) map[string]func() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 
-	if lameduckStarted {
+	if p.started {
 		return nil
 	}
 
-	lameduckStarted = true
-	return maps.Clone(LameduckFuncsByName)
+	p.started = true
+	return maps.Clone(funcs)
 }

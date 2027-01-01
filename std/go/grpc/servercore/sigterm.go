@@ -46,9 +46,12 @@ func parseDurationEnv(key string, defaultValue time.Duration) time.Duration {
 	return d
 }
 
-// runShutdownPhases waits for readiness propagation, then runs the lameduck
-// phase followed by the drain phase.
-func runShutdownPhases(waitForReadinessPropagation func(), beginLameduck func() map[string]func(), drainFunc func(), drainFuncs map[string]func()) {
+func runShutdownPhases(shutdownFuncs map[string]func(), waitForReadinessPropagation func(), beginLameduck func() map[string]func(), drainFunc func(), drainFuncs map[string]func()) {
+	for name, f := range shutdownFuncs {
+		core.ZLog.Info().Str("name", name).Msg("running shutdown func")
+		f()
+	}
+
 	waitForReadinessPropagation()
 
 	// Lameduck phase: signal clients that we're going away (e.g. send
@@ -94,7 +97,7 @@ func handleGracefulShutdown(ctx context.Context, finishShutdown func()) {
 		core.MarkShutdownStarted()
 
 		delay := readinessPropagationDelay()
-		runShutdownPhases(func() {
+		runShutdownPhases(nsgrpc.BeginShutdown(), func() {
 			delta := time.Since(t)
 			if delta < delay {
 				dur := delay - delta
