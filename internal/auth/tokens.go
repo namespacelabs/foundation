@@ -80,6 +80,8 @@ func NewWorkloadToken(src *workloadidentity.TokenSource) *Token {
 
 func (t *Token) IsSessionToken() bool { return t.SessionToken != "" }
 
+func (t *Token) IsDPoP() bool { return t.workloadSource != nil }
+
 func (t *Token) ExpiresAt(ctx context.Context) (time.Time, bool, error) {
 	if t.revokable || t.workloadSource != nil {
 		return time.Time{}, false, nil
