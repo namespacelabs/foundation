@@ -38,6 +38,7 @@ func TestRunShutdownPhases(t *testing.T) {
 	drainFunc := record("drain-singleton")
 
 	runShutdownPhases(
+		map[string]func(){"shutdown": record("shutdown")},
 		record("readiness-propagated"),
 		func() map[string]func() {
 			record("begin-lameduck")()
@@ -47,8 +48,8 @@ func TestRunShutdownPhases(t *testing.T) {
 		drainFuncs,
 	)
 
-	if len(events) < 2 || events[0] != "readiness-propagated" || events[1] != "begin-lameduck" {
-		t.Fatalf("expected readiness propagation before lameduck, got %v", events)
+	if len(events) < 3 || !reflect.DeepEqual(events[:3], []string{"shutdown", "readiness-propagated", "begin-lameduck"}) {
+		t.Fatalf("expected shutdown, readiness propagation, then lameduck, got %v", events)
 	}
 
 	// Map iteration order is non-deterministic, so we only assert the
@@ -102,6 +103,7 @@ func TestRunShutdownPhases(t *testing.T) {
 func TestRunShutdownPhases_NilDrainFunc(t *testing.T) {
 	called := []string{}
 	runShutdownPhases(
+		nil,
 		func() {},
 		func() map[string]func() {
 			return map[string]func(){"l": func() { called = append(called, "l") }}

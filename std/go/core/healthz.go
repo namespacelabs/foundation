@@ -38,25 +38,19 @@ type CheckerFunc func(context.Context) error
 
 func (c CheckerFunc) Check(ctx context.Context) error { return c(ctx) }
 
-var shutdown, markShutdownStarted = context.WithCancel(context.Background())
+var shutdownStarted = atomic.NewBool(false)
 
 func init() {
 	registerReadiness("shutdown-requested", CheckerFunc(func(ctx context.Context) error {
-		if shutdown.Err() != nil {
+		if shutdownStarted.Load() {
 			return errors.New("shutdown requested")
 		}
 		return nil
 	}))
 }
 
-// ShutdownStarted closes when the process stops reporting readiness, before
-// waiting for readiness changes to propagate or draining connections.
-func ShutdownStarted() <-chan struct{} {
-	return shutdown.Done()
-}
-
 func MarkShutdownStarted() {
-	markShutdownStarted()
+	shutdownStarted.Store(true)
 }
 
 type memoizingChecker struct {

@@ -5,7 +5,6 @@
 package core
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -35,33 +34,6 @@ func TestRegisterDebugEndpointsDoesNotExposePprof(t *testing.T) {
 	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/debug/pprof/", nil))
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("got status %d, want %d", response.Code, http.StatusNotFound)
-	}
-}
-
-func TestShutdownStarted(t *testing.T) {
-	previous, cancel := shutdown, markShutdownStarted
-	shutdown, markShutdownStarted = context.WithCancel(context.Background())
-	t.Cleanup(func() { shutdown, markShutdownStarted = previous, cancel })
-
-	started := ShutdownStarted()
-	select {
-	case <-started:
-		t.Fatal("shutdown signaled before readiness changed")
-	default:
-	}
-	MarkShutdownStarted()
-	MarkShutdownStarted()
-	for _, ch := range []<-chan struct{}{started, ShutdownStarted()} {
-		select {
-		case <-ch:
-		default:
-			t.Fatal("missed shutdown notification")
-		}
-	}
-	response := httptest.NewRecorder()
-	readyzEndpoint().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-	if response.Code != http.StatusInternalServerError {
-		t.Fatalf("still ready after shutdown: %d", response.Code)
 	}
 }
 

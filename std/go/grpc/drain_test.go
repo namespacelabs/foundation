@@ -10,19 +10,46 @@ import (
 	"testing"
 )
 
+func TestNamedShutdownFuncs(t *testing.T) {
+	originalFuncs, originalStarted := shutdownFuncs, shutdown.started
+	shutdownFuncs, shutdown.started = map[string]func(){}, false
+	t.Cleanup(func() { shutdownFuncs, shutdown.started = originalFuncs, originalStarted })
+
+	var first, second, late int
+	SetNamedShutdownFunc("first", func() { first++ })
+	SetNamedShutdownFunc("second", func() { second++ })
+	funcs := BeginShutdown()
+	SetNamedShutdownFunc("late", func() { late++ })
+	if first != 0 || second != 0 || late != 1 {
+		t.Fatal("only late registrations should run immediately")
+	}
+	for _, f := range funcs {
+		f()
+	}
+	if first != 1 || second != 1 || late != 1 || len(BeginShutdown()) != 0 {
+		t.Fatal("shutdown callbacks must run exactly once")
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("accepted duplicate shutdown callback")
+		}
+	}()
+	SetNamedShutdownFunc("first", func() {})
+}
+
 func TestLameduckRegistrationConcurrentWithStart(t *testing.T) {
-	lameduckMu.Lock()
+	lameduck.mu.Lock()
 	originalFuncs := LameduckFuncsByName
-	originalStarted := lameduckStarted
+	originalStarted := lameduck.started
 	LameduckFuncsByName = map[string]func(){}
-	lameduckStarted = false
-	lameduckMu.Unlock()
+	lameduck.started = false
+	lameduck.mu.Unlock()
 
 	t.Cleanup(func() {
-		lameduckMu.Lock()
+		lameduck.mu.Lock()
 		LameduckFuncsByName = originalFuncs
-		lameduckStarted = originalStarted
-		lameduckMu.Unlock()
+		lameduck.started = originalStarted
+		lameduck.mu.Unlock()
 	})
 
 	var calls atomic.Int32
