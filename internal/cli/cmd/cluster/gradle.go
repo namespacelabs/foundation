@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -23,6 +24,7 @@ import (
 	"namespacelabs.dev/foundation/internal/fnapi"
 	"namespacelabs.dev/foundation/internal/fnerrors"
 	"namespacelabs.dev/foundation/internal/workspace/dirs"
+	"namespacelabs.dev/integrations/auth/workloadidentity"
 	iamv1beta "namespacelabs.dev/integrations/proto/namespace/cloud/iam/v1beta"
 	gradlev1beta "namespacelabs.dev/integrations/proto/namespace/cloud/integrations/gradle/v1beta"
 	"namespacelabs.dev/integrations/proto/namespace/cloud/integrations/gradle/v1beta/gradlev1betaconnect"
@@ -112,7 +114,6 @@ Or by placing it in ~/.gradle/init.d/ to apply to all builds.`,
 		}
 
 		var client gradlev1betaconnect.GradleCacheServiceClient
-		var dpop bool
 		if tokenFile != "" {
 			tokenSource, err := loadTokenFromFile(tokenFile)
 			if err != nil {
@@ -121,13 +122,12 @@ Or by placing it in ~/.gradle/init.d/ to apply to all builds.`,
 
 			client = fnapi.NewGradleCacheServiceClientWithToken(tokenSource)
 		} else {
-			token, err := fnapi.FetchToken(ctx)
+			cli, err := fnapi.NewGradleCacheServiceClient(ctx)
 			if err != nil {
 				return err
 			}
 
-			dpop = token.IsDPoP()
-			client = fnapi.NewGradleCacheServiceClientWithToken(token)
+			client = cli
 		}
 
 		req := connect.NewRequest(&gradlev1beta.EnsureGradleCacheRequest{
@@ -155,17 +155,14 @@ Or by placing it in ~/.gradle/init.d/ to apply to all builds.`,
 			RunLocalProxy: resp.Msg.GetRunLocalProxy(),
 		}
 		if out.RunLocalProxy == nil {
-			// Older servers may echo a DPoP grant as a password. Never persist it.
-			if dpop {
-				return fnerrors.New("Gradle cache server did not request a local proxy for DPoP")
+			if resp.Msg.GetPassword() == "" || strings.HasPrefix(resp.Msg.GetPassword(), workloadidentity.GrantPrefix) {
+				return fnerrors.New("Gradle cache server returned invalid Basic credentials")
 			}
 			out.Username, out.Password = resp.Msg.GetUsername(), resp.Msg.GetPassword()
 			if resp.Msg.GetExpiresAt() != nil {
 				t := resp.Msg.GetExpiresAt().AsTime()
 				out.ExpiresAt = &t
 			}
-		} else if !dpop {
-			return fnerrors.New("Gradle cache server requested a local proxy without DPoP workload identity")
 		}
 
 		// Generate init.gradle file.
