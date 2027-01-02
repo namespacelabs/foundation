@@ -7,12 +7,43 @@ package tasks
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/stretchr/testify/assert"
 	"namespacelabs.dev/foundation/framework/rpcerrors/multierr"
+	"namespacelabs.dev/foundation/internal/fnerrors"
 	"namespacelabs.dev/foundation/schema/tasks"
 )
+
+func TestErrorTraceDuringParentCompletion(t *testing.T) {
+	ctx, sink := WithStatefulSink(t.Context())
+	_, parent := Action("parent").Start(ctx, nil)
+	_, child := Action("child").Parent(parent.ID()).Start(ctx, nil)
+	_, waiter := Action("waiter").Anchor(parent.ID()).Start(ctx, nil)
+	defer waiter.Done(nil)
+
+	var names []string
+	for _, task := range sink.Trace(child.ID()) {
+		names = append(names, task.Name)
+	}
+	assert.Equal(t, []string{"child", "parent", "waiter"}, names)
+
+	var wg sync.WaitGroup
+	wg.Go(func() { assert.NoError(t, parent.Done(nil)) })
+	err := child.Done(errors.New("failed"))
+	wg.Wait()
+	var actionErr *fnerrors.ActionError
+	if assert.ErrorAs(t, err, &actionErr) {
+		var trace []string
+		for _, task := range actionErr.Trace() {
+			trace = append(trace, task.Name)
+		}
+		// The parent may have finished before the child captured its trace.
+		assert.Contains(t, [][]string{{"child"}, {"child", "parent", "waiter"}}, trace)
+	}
+}
 
 func TestMultipleError(t *testing.T) {
 	ctx := WithSink(context.Background(), nullSink{})

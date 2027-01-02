@@ -182,7 +182,8 @@ func waitCompute(ctx context.Context, g *Orch, p *Promise[any], opts computeInst
 	ev := opts.Action()
 	name, _ := tasks.NameOf(ev)
 
-	if err := ev.ID(p.actionID).RunWithOpts(ctx, tasks.RunOpts{
+	if err := ev.RunWithOpts(ctx, tasks.RunOpts{
+		ActionID: p.actionID,
 		Wait: func(ctx context.Context) (bool, error) {
 			if outputDigestInformation {
 				addInputsToSpan(ctx, opts.Inputs(), inputs)

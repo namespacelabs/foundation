@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -164,11 +165,18 @@ func (ev *ActionEvent) IncludesPrivateData() *ActionEvent {
 
 func NewActionID() ActionID { return ActionID(ids.NewRandomBase62ID(16)) }
 
-func (ev *ActionEvent) initMissing() {
-	if ev.data.ActionID == "" {
-		ev.data.ActionID = NewActionID()
+func (ev *ActionEvent) newData(state ActionState, id ActionID) EventData {
+	data := ev.data
+	if id != "" {
+		data.ActionID = id
+	} else if data.ActionID == "" {
+		data.ActionID = NewActionID()
 	}
-	ev.data.Created = time.Now()
+	data.Created = time.Now()
+	data.State = state
+	// Appending per-run arguments must not write into the shared event.
+	data.Arguments = slices.Clip(data.Arguments)
+	return data
 }
 
 // Sets the level for this action (by default it's zero). The lower the level, the higher the importance.
@@ -227,37 +235,35 @@ func parentID(ctx context.Context) *ActionID {
 	return nil
 }
 
-func (ev *ActionEvent) toAction(ctx context.Context, state ActionState) *RunningAction {
+func (ev *ActionEvent) toAction(ctx context.Context, state ActionState, id ActionID) *RunningAction {
 	sink := SinkFrom(ctx)
 	if sink == nil {
 		panic("compute: action sink required in the context")
 	}
 
-	parentId := parentID(ctx)
-	if parentId != nil {
-		ev.data.ParentID = *parentId
+	data := ev.newData(state, id)
+	if parent := parentID(ctx); parent != nil {
+		data.ParentID = *parent
 	}
-
-	ev.initMissing()
-
-	ev.data.State = state
 
 	return &RunningAction{
 		sink:        sink,
-		Data:        ev.data,
+		Data:        data,
 		Progress:    ev.progress,
-		attachments: &EventAttachments{actionID: ev.data.ActionID, sink: sink},
+		attachments: &EventAttachments{actionID: data.ActionID, sink: sink},
 		onDone:      ev.onDone,
 	}
 }
 
 func (ev *ActionEvent) Start(ctx context.Context, tracer trace.Tracer) (context.Context, *RunningAction) {
-	ra := ev.toAction(ctx, ActionRunning)
+	ra := ev.toAction(ctx, ActionRunning, "")
 	return ra.markStarted(ctx, tracer), ra
 }
 
 type RunOpts struct {
-	Tracer trace.Tracer
+	// ActionID overrides the event ID for this run only.
+	ActionID ActionID
+	Tracer   trace.Tracer
 	// If Wait returns true, then the action is considered to be cached, and Run is skipped.
 	Wait func(context.Context) (bool, error)
 	Run  func(context.Context) error
@@ -286,7 +292,7 @@ func panicHandler(ctx context.Context) {
 func (ev *ActionEvent) RunWithOpts(ctx context.Context, opts RunOpts) error {
 	defer panicHandler(ctx)
 
-	ra := ev.toAction(ctx, ActionWaiting)
+	ra := ev.toAction(ctx, ActionWaiting, opts.ActionID)
 	ra.sink.Waiting(ra)
 
 	var wasCached bool
@@ -365,12 +371,11 @@ func (ev *ActionEvent) LogToSink(sink ActionSink) {
 		return
 	}
 
-	ev.initMissing()
-	if ev.data.Started.IsZero() {
-		ev.data.Started = ev.data.Created
+	data := ev.newData(ActionInstant, "")
+	if data.Started.IsZero() {
+		data.Started = data.Created
 	}
-	ev.data.State = ActionInstant
-	sink.Instant(&ev.data)
+	sink.Instant(&data)
 }
 
 func (ev *ActionEvent) Log(ctx context.Context) {

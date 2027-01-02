@@ -7,8 +7,10 @@ package tasks
 import (
 	"context"
 	"io"
+	"slices"
 	"sync"
 
+	"google.golang.org/protobuf/proto"
 	"namespacelabs.dev/foundation/std/tasks/idtypes"
 	"namespacelabs.dev/foundation/std/tasks/protocol"
 )
@@ -19,12 +21,19 @@ type statefulState struct {
 	keepHistory bool
 
 	mu        sync.Mutex
-	running   []*RunningAction
+	running   []trackedAction
 	observers []Observer
 
 	allTasks       []*protocol.Task
 	protoIndex     map[ActionID]int
 	allAttachments map[ActionID]*EventAttachments
+}
+
+type trackedAction struct {
+	action *RunningAction
+	// Completion mutates the live action outside the sink lock.
+	snapshot       *protocol.Task
+	parent, anchor ActionID
 }
 
 type Observer interface {
@@ -66,10 +75,13 @@ func (s *StatefulSink) HistoricReaderByName(id ActionID, name string) io.ReadClo
 
 func (s *StatefulSink) History(max int, filter func(*protocol.Task) bool) []*protocol.Task {
 	s.state.mu.Lock()
-	defer s.state.mu.Unlock()
+	tasks := slices.Clone(s.state.allTasks)
+	s.state.mu.Unlock()
 
+	// Filters may call Trace, and history entries can also be live trace snapshots.
 	var filtered []*protocol.Task
-	for _, t := range s.state.allTasks {
+	for _, task := range tasks {
+		t := proto.CloneOf(task)
 		if filter == nil || filter(t) {
 			filtered = append(filtered, t)
 		}
@@ -86,16 +98,23 @@ func (s *StatefulSink) History(max int, filter func(*protocol.Task) bool) []*pro
 
 // Recursively returns the action and all of its callers (leaf action first).
 func (s *StatefulSink) Trace(id ActionID) (trace []*protocol.Task) {
-	// XXX: the implementation is rather inefficient.
+	s.state.mu.Lock()
+
 	next := s.state.runningAction(id)
-	for next != nil {
-		trace = append(trace, next.Data.Proto())
-		if next.Data.ParentID != "" {
-			next = s.state.runningAction(next.Data.ParentID)
+	// A cycle in caller-supplied IDs must not hold the sink lock forever.
+	for next != nil && len(trace) < len(s.state.running) {
+		trace = append(trace, next.snapshot)
+		if next.parent != "" {
+			next = s.state.runningAction(next.parent)
 		} else {
-			next = s.state.waitingAction(next.Data.ActionID)
-			// next=nil when there is no waiting action.
+			next = s.state.waitingAction(ActionID(next.snapshot.Id))
 		}
+	}
+	s.state.mu.Unlock()
+
+	for i, task := range trace {
+		trace[i] = proto.CloneOf(task)
+		trace[i].Output = nil
 	}
 	return
 }
@@ -117,19 +136,19 @@ func (s *StatefulSink) Observe(obs Observer) func() {
 	}
 }
 
-func (s *statefulState) runningAction(id ActionID) *RunningAction {
-	for _, a := range s.running {
-		if a.ID() == id {
-			return a
+func (s *statefulState) runningAction(id ActionID) *trackedAction {
+	for i := range s.running {
+		if s.running[i].snapshot.Id == id.String() {
+			return &s.running[i]
 		}
 	}
 	return nil
 }
 
-func (s *statefulState) waitingAction(id ActionID) *RunningAction {
-	for _, a := range s.running {
-		if a.Data.AnchorID == id {
-			return a
+func (s *statefulState) waitingAction(id ActionID) *trackedAction {
+	for i := range s.running {
+		if s.running[i].anchor == id {
+			return &s.running[i]
 		}
 	}
 	return nil
@@ -139,8 +158,14 @@ func (s *statefulState) addToRunning(ra *RunningAction) []Observer {
 	p := ra.Proto()
 
 	s.mu.Lock()
-	if _, ok := s.protoIndex[ra.Data.ActionID]; !ok {
-		s.running = append(s.running, ra)
+	if _, ok := s.protoIndex[ra.Data.ActionID]; ok {
+		if running := s.runningAction(ra.ID()); running != nil {
+			running.snapshot = p
+		}
+	} else {
+		s.running = append(s.running, trackedAction{
+			action: ra, snapshot: p, parent: ra.Data.ParentID, anchor: ra.Data.AnchorID,
+		})
 
 		if s.keepHistory {
 			s.allAttachments[ra.Data.ActionID] = ra.attachments
@@ -179,8 +204,8 @@ func (s *statefulState) removeFromRunning(ra *RunningAction) {
 	s.mu.Lock()
 	observers := s.observers
 	for k, running := range s.running {
-		if running.ID() == ra.ID() {
-			s.running = append(s.running[0:k], s.running[k+1:]...)
+		if running.snapshot.Id == ra.ID().String() {
+			s.running = slices.Delete(s.running, k, k+1)
 			break
 		}
 	}
@@ -217,13 +242,8 @@ func (s *statefulState) AttachmentsUpdated(actionID ActionID, data *ResultData) 
 	s.mu.Lock()
 	observers := s.observers
 	var r *RunningAction
-	for _, running := range s.running {
-		if running.ID() == actionID {
-			r = running
-			break
-		}
-	}
-	if r != nil {
+	if running := s.runningAction(actionID); running != nil {
+		r = running.action
 		p := r.Proto()
 		if index, ok := s.protoIndex[actionID]; ok {
 			s.allTasks[index] = p
