@@ -6,14 +6,18 @@ package helpers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"math/rand"
+	"net"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"namespacelabs.dev/foundation/library/oss/postgres"
 	universepg "namespacelabs.dev/foundation/universe/db/postgres"
 )
@@ -439,17 +443,24 @@ func ApplyWithHelpers(ctx context.Context, intent *postgres.DatabaseIntent, db *
 func applyWithRetry(ctx context.Context, db *universepg.DB, sql string) error {
 	return backoff.Retry(func() error {
 		_, err := db.Exec(ctx, sql)
-
-		if !universepg.ErrorIsRetryable(err) {
-			return backoff.Permanent(err)
+		if err == nil || universepg.ErrorIsRetryable(err) {
+			return err
 		}
 
-		return err
-	}, BackOff{
+		// Only retry before SQL execution. A multi-host dial can also carry a permanent server error.
+		var connect *pgconn.ConnectError
+		var op *net.OpError
+		if errors.As(err, &connect) && universepg.PgErrCode(connect) == "" &&
+			errors.As(connect, &op) && op.Op == "dial" &&
+			(errors.Is(op, syscall.EHOSTUNREACH) || errors.Is(op, syscall.ENETUNREACH) || errors.Is(op, syscall.ECONNREFUSED)) {
+			return err
+		}
+		return backoff.Permanent(err)
+	}, backoff.WithContext(BackOff{
 		Interval: 100 * time.Millisecond,
 		Deadline: time.Now().Add(15 * time.Second),
 		Jitter:   100 * time.Millisecond,
-	})
+	}, ctx))
 }
 
 func EnsureDatabase(ctx context.Context, cluster postgres.ClusterInstance, name string, extraArgs string) (bool, error) {

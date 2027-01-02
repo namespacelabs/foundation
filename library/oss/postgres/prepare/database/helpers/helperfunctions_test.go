@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"testing"
 	"time"
 
@@ -80,6 +81,22 @@ func TestEnsureDatabase(t *testing.T) {
 	assert.ErrorContains(t, err, "pg_database")
 	assert.NilError(t, db.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'must_not_be_created')").Scan(&exists))
 	assert.Assert(t, !exists, "a failed existence check must not create a database")
+}
+
+func TestApplyWithHelpersRetriesRefusedDialUntilCancellation(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	assert.NilError(t, err)
+	uri := "postgres://test@" + listener.Addr().String() + "/test?sslmode=disable"
+	assert.NilError(t, listener.Close())
+	db, err := universepg.NewDatabaseFromConnectionUri(t.Context(), nil, uri, nil, "retry-test")
+	assert.NilError(t, err)
+	defer db.Close()
+	defer db.PgxPool().Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	err = helpers.ApplyWithHelpers(ctx, &postgres.DatabaseIntent{ProvisionHelperFunctions: true}, db)
+	assert.Assert(t, errors.Is(err, context.DeadlineExceeded), "got %v", err)
 }
 
 func TestCreateMissingIndexes(t *testing.T) {
