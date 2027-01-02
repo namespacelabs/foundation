@@ -166,38 +166,6 @@ func ensureStartupEnvSecretPackagesLoaded(ctx context.Context, pl pkggraph.Packa
 }
 
 func parseContainers(loc pkggraph.Location, kind string, v cue.Value) ([]*schema.Container, error) {
-	// XXX remove ListKind version.
-	if v.Kind() == cue.ListKind {
-		var containers []cueContainer
-
-		if err := v.Decode(&containers); err != nil {
-			return nil, err
-		}
-
-		var parsed []*schema.Container
-		for k, data := range containers {
-			binRef, err := schema.ParsePackageRef(loc, data.Binary)
-			if err != nil {
-				return nil, err
-			}
-
-			if data.Name == "" {
-				return nil, fnerrors.Newf("%s #%d: name is required", kind, k)
-			}
-
-			parsed = append(parsed, &schema.Container{
-				Owner:     schema.MakePackageSingleRef(loc.PackageName),
-				Name:      data.Name,
-				BinaryRef: binRef,
-				Args:      data.Args.Parsed(),
-				Requests:  data.Requests,
-				Limits:    data.Limits,
-			})
-		}
-
-		return parsed, nil
-	}
-
 	var containers map[string]cueContainer
 	if err := v.Decode(&containers); err != nil {
 		return nil, err
